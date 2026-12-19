@@ -39,6 +39,9 @@ class MpcV2Input:
     entity_id: str | None = None
     adaptive: bool = False
     contact_closed_ts: float | None = None
+    # Indirect demand evidence, not a measured valve position.
+    indirect_heat_requested: bool | None = None
+    adaptive_indirect: bool = False
 
 
 @dataclass
