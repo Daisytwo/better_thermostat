@@ -41,3 +41,13 @@ position each minute. The adaptive controller starts with five observations,
 
 Reproduce with `uv run pytest tests/benchmark/tests/test_adaptive_heating.py tests/unit/mpc_v2/test_adaptive.py`.
 The simulated results describe this plant only. No physical TRV was connected.
+
+## Full suite verification
+
+The first complete run had 18,870 passes, two skips and 19 failures.
+Seventeen involved contact event handling. Read the committed contact
+region directly so a worker can process its own closure independently.
+The other two exercised the stored-key contract and telemetry inventory.
+Kept the legacy golden payload byte-identical, explicitly tested the optional
+field, copied nested profile data and included the new diagnostic in the
+recorder exclusion check. All 127 tests in the five affected suites passed.

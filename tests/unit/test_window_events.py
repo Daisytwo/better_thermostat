@@ -297,6 +297,7 @@ class TestWindowQueue:
         await _run_queue_once(bt)
         assert bt.kernel_state.window.phase == WindowPhase.CLOSED
         assert bt.kernel_state.window.effective_open is False
+        assert bt.contact_closed_ts == bt.clock.now().timestamp()
         assert bt.control_queue_task.qsize() == 1
 
     @pytest.mark.asyncio

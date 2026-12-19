@@ -351,7 +351,9 @@ def write_mpc_v2_state(data: MpcV2StateData) -> StoredMpcV2State:
         },
     }
     if data.adaptive is not None:
-        result["adaptive"] = dict(data.adaptive)
+        result["adaptive"] = {
+            key: _copy_stored_tree(value) for key, value in data.adaptive.items()
+        }
     return result
 
 
