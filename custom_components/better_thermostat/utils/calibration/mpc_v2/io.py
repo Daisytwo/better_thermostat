@@ -42,6 +42,7 @@ class MpcV2Input:
     # Indirect demand evidence, not a measured valve position.
     indirect_heat_requested: bool | None = None
     adaptive_indirect: bool = False
+    indirect_source: str = "setpoint"
 
 
 @dataclass

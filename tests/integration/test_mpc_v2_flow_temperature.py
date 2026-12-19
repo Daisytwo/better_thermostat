@@ -33,7 +33,7 @@ from .conftest import (
     wait_for,
     wait_for_startup,
 )
-from .device_profiles import GENERIC_HEAT_TRV, VALVE_TRV
+from .device_profiles import GENERIC_HEAT_TRV, MQTT_OFFSET_TRV, VALVE_TRV
 
 STORED_KEY = "mpc_v2_flow_temperature"
 
@@ -120,7 +120,19 @@ async def test_a_stored_flow_temperature_is_ignored_and_dropped(hass, fake_trv):
     )
 
 
-@pytest.mark.parametrize("fake_trv", [MPC_V2_VALVE_TRV], indirect=True)
+@pytest.mark.parametrize(
+    "fake_trv",
+    [
+        MPC_V2_VALVE_TRV,
+        replace(
+            GENERIC_HEAT_TRV, calibration_mode=CalibrationMode.MPC_V2_CALIBRATION.value
+        ),
+        replace(
+            MQTT_OFFSET_TRV, calibration_mode=CalibrationMode.MPC_V2_CALIBRATION.value
+        ),
+    ],
+    indirect=True,
+)
 async def test_adaptive_option_reloads_and_exposes_diagnostics(hass, fake_trv):
     """Existing entries opt in through options and keep that choice."""
     set_room_sensor(hass, 17.0)
@@ -137,5 +149,8 @@ async def test_adaptive_option_reloads_and_exposes_diagnostics(hass, fake_trv):
     assert all(state.adaptive is not None for state in live.values())
     diagnostics = bt.extra_state_attributes["mpc_v2_adaptive"]
     assert isinstance(diagnostics, dict) and diagnostics["profile"] == "normal"
+    if fake_trv.profile.calibration != "direct_valve_based":
+        assert diagnostics["evidence"] == "setpoint"
+        assert diagnostics["status"] == "learning"
     await click_through_the_options(hass, entry)
     assert entry.options[CONF_THERMOSTAT][0]["advanced"]["mpc_v2_adaptive"] is True

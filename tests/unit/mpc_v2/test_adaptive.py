@@ -162,3 +162,47 @@ def test_one_early_cutoff_per_recovery_period():
     for now in range(400, 2800, 300):
         assert learner.step(warm, now, 50) == 50
     assert learner.step(warm, 2800, 50) == 0
+
+
+def test_invalid_observations_and_sample_limit():
+    profile = Profile(samples=1_000_000)
+    profile.learn(float("nan"), 10)
+    profile.learn(1, 61)
+    assert profile.rise == profile.minutes == 0
+    profile.learn(0.8, 8)
+    assert profile.samples == 1_000_000
+    assert profile.rise == pytest.approx(0.1)
+
+
+def test_indirect_ventilation_and_direct_profiles_are_separate():
+    learner = ATL(normal=Profile(0.6, 10, 3))
+    indirect = replace(
+        ROOM,
+        adaptive_indirect=True,
+        indirect_heat_requested=True,
+        applied_valve_percent=None,
+    )
+    learner.step(replace(indirect, window_open=True), 100, None)
+    learner.step(indirect, 200, 50)
+    closed = replace(indirect, indirect_heat_requested=False)
+    learner.step(closed, 500, 50)
+    learner.step(replace(closed, room_temperature=20.5), 800, 50)
+    learner.step(replace(closed, room_temperature=20.5), 1400, 50)
+    restored = ATL.restore(learner.export())
+    assert restored.indirect_ventilated.samples == 1
+    assert restored.indirect_normal.samples == restored.ventilated.samples == 0
+    assert restored.normal.samples == 3
+
+
+def test_feedback_switch_does_not_bypass_cutoff_cooldown():
+    learner = ATL(indirect_normal=Profile(1, 10, 5))
+    warm = replace(
+        ROOM,
+        adaptive_indirect=True,
+        indirect_heat_requested=True,
+        applied_valve_percent=None,
+        room_temperature=20.8,
+    )
+    assert learner.step(warm, 100, 50) == 0
+    assert learner.step(replace(warm, indirect_source="hvac_action"), 200, 50) == 50
+    assert learner.diagnostics()["evidence"] == "hvac_action"

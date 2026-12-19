@@ -137,7 +137,7 @@ Chooses one of the **8 control algorithms**—see **[Calibration types & algorit
 
 #### `Adaptive residual heat control (MPC v2)`
 
-Off by default. With a single directly controlled valve, this option learns how long the room keeps warming after the valve closes. See the [installation and tuning guide](/setup/adaptive-thermal/).
+Off by default. For a single thermostat, this option learns how long the room keeps warming after heating stops. It works with target temperature, offset and direct valve control. See the [installation and tuning guide](/setup/adaptive-thermal/).
 
 #### `MPC v2 room size` *(Default: `Auto`)*
 - **What it does:** Only used when `Calibration mode` is `(AI) MPC v2 (QP + Kalman, experimental)`. `Auto` learns the room model: it starts from the learned heat-loss rate and, for a single TRV, refits the room time constant to recorded heat-up and cool-down phases. `Small`, `Medium`, and `Large` use a fixed room model with approximate **3-hour**, **8-hour**, and **12-hour** room time constants (`tau_room_min = 180`, `480`, and `720` minutes), respectively, and switch that learning off; the disturbance estimate and the controller's error integral still adapt. See [Calibration algorithms](/calibration_algorithms/) for details.

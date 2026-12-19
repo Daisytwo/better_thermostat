@@ -59,3 +59,29 @@ no user-specified replay sequence). Combined line and branch coverage
 reached 98.74% overall and 100% for adaptive_thermal.py, including all
 48 branches. All 127 module floors passed. The run reported dependency
 warnings and numerical warnings from deliberate non-finite QP inputs.
+
+## Thermostats without writable valves
+
+- Extended the single-device learner to target-temperature and offset control.
+  Read-only position, heating action and confirmed setpoint evidence stay
+  separate from the optimiser's applied valve input. Unconfirmed targets and
+  ambiguous readings cannot start a coast. Setpoint estimates get a 0.4 K cap.
+- Replayed three heating cycles for each feedback source and checked the
+  resulting setpoint and offset commands. The first 59 focused tests passed.
+  Updated the configuration help and installation instructions for all three
+  control methods.
+- Synced the feature branch with 20dd48d7 after PR #1 was merged on GitHub.
+  Retained the separate indirect profiles, the five-cycle threshold and
+  the half-degree demand band. The thermostat's own grid now preserves
+  that separation on a zero request. A change in feedback source cancels
+  incomplete evidence while retaining the early-cutoff cooldown.
+- The additional standalone trace dropped 0.9 K in five minutes between
+  heating cycles, which triggered ventilation detection. Added gradual
+  cooling to exercise normal operation and verified ventilation separately.
+- Final verification of c052bc7c included five-cycle histories for each
+  indirect feedback source and Home Assistant setup with a setpoint-only
+  helper, an offset thermostat and a directly controlled valve. All eight
+  pytest groups passed with 18,903 successes and two conditional skips.
+  Combined coverage was 98.74% overall and 100% in the learner (56 branches).
+  All 127 coverage floors, Ruff, Pyrefly and documentation link checks passed.
+  Physical thermostats were not available for testing.

@@ -20,6 +20,9 @@ from custom_components.better_thermostat.model_fixes.model_quirks import (
     local_calibration_shifts_setpoint,
 )
 from custom_components.better_thermostat.utils.advanced_flags import advanced_flag
+from custom_components.better_thermostat.utils.calibration.adaptive_thermal import (
+    HeatingFeedback,
+)
 from custom_components.better_thermostat.utils.calibration.mpc import (
     MpcInput,
     MpcOutput,
@@ -827,6 +830,58 @@ def _maybe_start_mpc_v2_reid_fit(
     future.add_done_callback(_on_fit_done)
 
 
+# Keep a confirmed zero-demand command distinguishable from the device's
+# hysteresis band, even on a fine or fractional temperature grid.
+_INDIRECT_DEADBAND = 0.5
+
+
+def _uses_setpoint_evidence(trv: Trv) -> bool:
+    """Return whether this cycle relies on a confirmed setpoint difference."""
+    balance = trv.calibration_balance
+    return (
+        balance is not None
+        and balance["controller"] == CalibrationMode.MPC_V2_CALIBRATION
+        and balance["debug"].get("adaptive", {}).get("evidence") == "setpoint"
+    )
+
+
+def _indirect_heating_feedback(self: BetterThermostat, trv: Trv) -> HeatingFeedback:
+    """Observe the device's regulator independently of the MPC recommendation."""
+    if trv.hvac_mode not in (HVACMode.HEAT, HVACMode.AUTO):
+        return HeatingFeedback("inactive", None)
+    if trv.valve_position is not None:
+        return HeatingFeedback.from_position(trv.valve_position)
+    if trv.hvac_action is not None:
+        return HeatingFeedback(
+            "hvac_action",
+            {HVACAction.HEATING: True, HVACAction.IDLE: False}.get(trv.hvac_action),
+        )
+
+    # Use the echoed target, never an attempted or deferred write. At the
+    # switching point the thermostat's own hysteresis makes its state unknown.
+    unknown = HeatingFeedback("setpoint", None)
+    target = trv.confirmed_setpoint
+    reading = trv.current_temperature
+    if (
+        target is None
+        or reading is None
+        or not trv.target_temperature_received
+        or trv.pending_setpoints
+        or not trv.calibration_received
+    ):
+        return unknown
+    if configured_calibration_output(
+        trv.advanced
+    ) == CalibrationOutput.LOCAL_BASED and local_calibration_shifts_setpoint(
+        self, trv.entity_id
+    ):
+        target += trv.last_calibration
+    difference = target - reading
+    if not math.isfinite(difference) or abs(difference) < _INDIRECT_DEADBAND:
+        return unknown
+    return HeatingFeedback("setpoint", difference > 0)
+
+
 def _compute_mpc_v2_balance(
     self: BetterThermostat, entity_id: str
 ) -> tuple[MpcV2Output | None, bool]:
@@ -911,11 +966,8 @@ def _compute_mpc_v2_balance(
     # raise the setpoint and open the TRV further. The re-identification
     # samples below keep the reported opening, which there is a measurement
     # of the room's input.
-    controller_applied_percent = (
-        confirmed_valve_percent
-        if _supports_direct_valve_control(self, entity_id)
-        else None
-    )
+    supports_valve = _supports_direct_valve_control(self, entity_id)
+    controller_applied_percent = confirmed_valve_percent if supports_valve else None
 
     # A group's controller steps once per control cycle, so every TRV of the
     # group takes the command of that one step. Outside a control cycle each
@@ -924,24 +976,17 @@ def _compute_mpc_v2_balance(
     adaptive = (
         advanced_flag(advanced, CONF_MPC_V2_ADAPTIVE)
         and not is_multi_trv
+        and (
+            supports_valve
+            or configured_calibration_output(advanced)
+            in (CalibrationOutput.TARGET_TEMP_BASED, CalibrationOutput.LOCAL_BASED)
+        )
     )
-    indirect = adaptive and not _supports_direct_valve_control(self, entity_id)
-    indirect_demand = None
-    if indirect and trv_state.target_temperature_received:
-        confirmed = trv_state.confirmed_setpoint
-        current = trv_state.current_temperature
-        if (
-            configured_calibration_output(advanced) == CalibrationOutput.TARGET_TEMP_BASED
-            and confirmed is not None
-            and current is not None
-            and math.isfinite(confirmed)
-            and math.isfinite(current)
-            and trv_state.hvac_mode in (HVACMode.HEAT, HVACMode.AUTO)
-        ):
-            if confirmed >= current + 0.5:
-                indirect_demand = True
-            elif confirmed <= current - 0.5:
-                indirect_demand = False
+    feedback = (
+        _indirect_heating_feedback(self, trv_state)
+        if adaptive and not supports_valve
+        else None
+    )
     try:
         mpc_v2_state = state_mgr.get_mpc_v2_live(mpc_key, v2_params)
         if cycle is not None and mpc_v2_state.stepped_cycle is cycle:
@@ -961,8 +1006,9 @@ def _compute_mpc_v2_balance(
                     max_opening_percent=max_opening_percent,
                     applied_valve_percent=controller_applied_percent,
                     adaptive=adaptive,
-                    adaptive_indirect=indirect,
-                    indirect_heat_requested=indirect_demand,
+                    adaptive_indirect=feedback is not None,
+                    indirect_heat_requested=feedback.heating if feedback else None,
+                    indirect_source=feedback.source if feedback else "setpoint",
                     contact_closed_ts=self.contact_closed_ts if adaptive else None,
                     learning_paused=self.learning_held,
                     room_temperature_from_trvs=(
@@ -1005,7 +1051,6 @@ def _compute_mpc_v2_balance(
 
     this_trv_percent = _trv_share_percent(self, entity_id, group_valve_percent)
 
-    supports_valve = _supports_direct_valve_control(self, entity_id)
     diagnostics = mpc_output.diagnostics
     trv_state.calibration_balance = MpcV2Balance(
         valve_percent=round(max(0.0, min(100.0, this_trv_percent))),
@@ -1476,6 +1521,19 @@ def calculate_calibration_local(self: BetterThermostat, entity_id: str) -> float
             _new_trv_calibration = _current_trv_calibration - (
                 _desired_trv_setpoint - _cur_target_temperature
             )
+            if _valve_fraction == 0 and _uses_setpoint_evidence(
+                self.real_trvs[entity_id]
+            ):
+                minimum = (
+                    _current_trv_calibration
+                    + _cur_target_temperature
+                    - _cur_trv_temperature
+                    + _INDIRECT_DEADBAND
+                )
+                _new_trv_calibration = max(
+                    _new_trv_calibration,
+                    round_by_step(minimum, _calibration_step, Rounding.up),
+                )
 
     _skip_post_adjustments = traits.skip_post_adjustments
 
@@ -1727,6 +1785,13 @@ def calculate_calibration_setpoint(
                     _trv_temperature_step,
                 )
                 _calibrated_setpoint = _cur_trv_temperature - _setpoint_drop
+                if _uses_setpoint_evidence(self.real_trvs[entity_id]):
+                    ceiling = round_by_step(
+                        _cur_trv_temperature - _INDIRECT_DEADBAND,
+                        _trv_temperature_step,
+                        Rounding.down,
+                    )
+                    _calibrated_setpoint = min(_calibrated_setpoint, ceiling)
 
     _skip_post_adjustments = traits.skip_post_adjustments
 
