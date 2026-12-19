@@ -55,6 +55,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
+from .calibration.adaptive_thermal import ATL
 from .calibration.mpc import MpcState, TrvProfile
 from .calibration.mpc_v2 import (
     MpcV2Params,
@@ -116,6 +117,7 @@ class MpcV2StateData:
     created_ts: float = 0.0
     outdoor_fallback_logged: bool = False
     snapshot: Mapping[str, object] = field(default_factory=dict)
+    adaptive: dict[str, object] | None = None
 
 
 @dataclass
@@ -339,7 +341,7 @@ def write_mpc_v2_state(data: MpcV2StateData) -> StoredMpcV2State:
 
     The snapshot is copied as held, whatever version it carries.
     """
-    return {
+    result: StoredMpcV2State = {
         "last_percent": data.last_percent,
         "last_compute_ts": data.last_compute_ts,
         "created_ts": data.created_ts,
@@ -348,6 +350,9 @@ def write_mpc_v2_state(data: MpcV2StateData) -> StoredMpcV2State:
             key: _copy_stored_tree(value) for key, value in data.snapshot.items()
         },
     }
+    if data.adaptive is not None:
+        result["adaptive"] = dict(data.adaptive)
+    return result
 
 
 def write_mpc_v2_reid(data: MpcV2ReidData) -> StoredMpcV2Reid:
@@ -932,6 +937,8 @@ def deserialize_mpc_v2(
         _discard_poisoned_entry(error, "mpc_v2", key, poisoned)
         return None
     state.outdoor_fallback_logged = bool(raw.get("outdoor_fallback_logged", False))
+    if "adaptive" in raw:
+        state.adaptive = ATL.restore(raw["adaptive"]).export()
     snapshot = raw.get("snapshot")
     if is_json_object(snapshot):
         state.snapshot = dict(snapshot)
@@ -1319,13 +1326,16 @@ def _stored_version(raw: Mapping[str, object], default: int) -> int:
 
 def _mpc_v2_payload(data: MpcV2StateData) -> MpcV2Payload:
     """Return a persisted MPC v2 entry in the form a live state is imported from."""
-    return MpcV2Payload(
+    payload = MpcV2Payload(
         last_percent=data.last_percent,
         last_compute_ts=data.last_compute_ts,
         created_ts=data.created_ts,
         outdoor_fallback_logged=data.outdoor_fallback_logged,
         snapshot=data.snapshot,
     )
+    if data.adaptive is not None:
+        payload["adaptive"] = data.adaptive
+    return payload
 
 
 def _store_key(entry_id: str) -> str:

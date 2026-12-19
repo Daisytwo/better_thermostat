@@ -37,6 +37,8 @@ class MpcV2Input:
     room_temperature_from_trvs: bool = False
     bt_name: str | None = None
     entity_id: str | None = None
+    adaptive: bool = False
+    contact_closed_ts: float | None = None
 
 
 @dataclass

@@ -15,7 +15,7 @@ dataclasses; the readers there accept any ``Mapping[str, object]``.
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 StoredMpcState = TypedDict(  # noqa: UP013
     "StoredMpcState",
@@ -66,6 +66,7 @@ StoredMpcV2State = TypedDict(  # noqa: UP013
     {
         "last_percent": float | None,
         "last_compute_ts": float,
+        "adaptive": NotRequired[dict[str, object]],
         "created_ts": float,
         "outdoor_fallback_logged": bool,
         # The controller snapshot is stored as it is held: a snapshot of a

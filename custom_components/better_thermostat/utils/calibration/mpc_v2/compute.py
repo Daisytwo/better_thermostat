@@ -6,6 +6,7 @@ import logging
 import math
 from time import time
 
+from ..adaptive_thermal import ATL
 from .controller import MpcV2Controller
 from .io import MpcV2Input, MpcV2Output
 from .params import MpcV2Params
@@ -56,7 +57,23 @@ def compute_mpc_v2(
     if state.created_ts == 0.0:
         state.created_ts = now
 
+    learner = None
+    if inp.adaptive:
+        if state.adaptive is None:
+            state.adaptive = ATL()
+        learner = state.adaptive
+        closed = inp.contact_closed_ts
+        if closed is not None and (
+            learner.closed_window is None or closed > learner.closed_window
+        ):
+            learner.interrupt()
+            learner.closed_window = closed
+    elif state.adaptive is not None:
+        state.adaptive.interrupt()
+
     if not inp.heating_allowed or inp.window_open:
+        if learner is not None:
+            learner.step(inp, now, None)
         # The room moves on while the controller is off; the first reading
         # after the pause is fresh, not a step of the sensor.
         if state.controller is not None:
@@ -74,6 +91,8 @@ def compute_mpc_v2(
         inp.trv_temperature,
         inp.applied_valve_percent,
     ):
+        if learner is not None:
+            learner.interrupt()
         _LOGGER.warning(
             "better_thermostat %s: MPC v2 (%s) non-finite input "
             "(current=%s target=%s outdoor=%s trv=%s) — holding last command",
@@ -165,6 +184,10 @@ def compute_mpc_v2(
     # and leaves every fraction that is not one where it was.
     percent_int = int(round(max(0.0, min(1.0, u)) * 100.0, 6) + 0.5)
     percent_int = min(percent_int, cap_percent)
+
+    if learner is not None:
+        if learner.step(inp, now, percent_int) == 0:
+            percent_int = 0
 
     # This is the bounded command requested this cycle.  It is replaced by the
     # confirmed input above on the next cycle once the adapter has succeeded.

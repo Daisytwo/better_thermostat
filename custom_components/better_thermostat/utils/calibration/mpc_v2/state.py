@@ -6,9 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
 import math
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from ...stored_values import is_json_object, stored_float
+from ..adaptive_thermal import ATL
 from .controller import ControllerSnapshot, MpcV2Controller
 from .io import MpcV2Output
 from .params import MpcV2Params
@@ -46,6 +47,7 @@ class MpcV2State:
     # step produced, which every further TRV of the group takes in that cycle.
     stepped_cycle: object | None = None
     cycle_output: MpcV2Output | None = None
+    adaptive: ATL | None = None
 
 
 def _plant_signature_of(params: MpcV2Params) -> PlantSignature:
@@ -89,6 +91,7 @@ class MpcV2Payload(TypedDict):
     last_compute_ts: float
     created_ts: float
     outdoor_fallback_logged: bool
+    adaptive: NotRequired[dict[str, object]]
     snapshot: Mapping[str, object]
 
 
@@ -100,13 +103,16 @@ def export_mpc_v2_state(state: MpcV2State) -> MpcV2Payload | None:
     """
     if state.controller is None:
         return None
-    return MpcV2Payload(
+    payload = MpcV2Payload(
         last_percent=state.last_percent,
         last_compute_ts=state.last_compute_ts,
         created_ts=state.created_ts,
         outdoor_fallback_logged=state.outdoor_fallback_logged,
         snapshot=state.controller.export_snapshot().to_mapping(),
     )
+    if state.adaptive is not None:
+        payload["adaptive"] = state.adaptive.export()
+    return payload
 
 
 def _stored_finite(
@@ -172,6 +178,8 @@ def import_mpc_v2_state(
         the rehydrated state, with any unusable field left at its default
     """
     state = MpcV2State()
+    if "adaptive" in payload:
+        state.adaptive = ATL.restore(payload["adaptive"])
     if (number := _stored_finite(payload, "last_percent", key)) is not None:
         state.last_percent = number
     if (number := _stored_finite(payload, "last_compute_ts", key)) is not None:

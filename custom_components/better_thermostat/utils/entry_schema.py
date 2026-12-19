@@ -60,6 +60,7 @@ from .const import (
     CONF_INTEGRATION,
     CONF_KEEP_SENSOR_SELECTION,
     CONF_MODEL,
+    CONF_MPC_V2_ADAPTIVE,
     CONF_MPC_V2_PLANT_PRESET,
     CONF_NO_OFF_SYSTEM_MODE,
     CONF_OFF_TEMPERATURE,
@@ -98,6 +99,7 @@ TrvAdvanced = TypedDict(  # noqa: UP013
         "calibration": StoredChoice,
         "calibration_mode": StoredChoice,
         "mpc_v2_plant_preset": StoredChoice,
+        "mpc_v2_adaptive": bool,
         "protect_overheating": bool,
         "no_off_system_mode": bool,
         "heat_auto_swapped": bool,
@@ -182,6 +184,7 @@ type _ChoiceKey = Literal[
     "calibration", "calibration_mode", "mpc_v2_plant_preset", "balance_mode"
 ]
 type _FlagKey = Literal[
+    "mpc_v2_adaptive",
     "protect_overheating",
     "no_off_system_mode",
     "heat_auto_swapped",
@@ -220,6 +223,7 @@ _CHOICE_KEYS: Final[tuple[_ChoiceKey, ...]] = (
     "balance_mode",
 )
 _FLAG_KEYS: Final[tuple[_FlagKey, ...]] = (
+    CONF_MPC_V2_ADAPTIVE,
     CONF_PROTECT_OVERHEATING,
     CONF_NO_OFF_SYSTEM_MODE,
     CONF_HEAT_AUTO_SWAPPED,

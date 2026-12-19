@@ -1461,6 +1461,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
         )
         # The contact state the window and door settle workers last
         # announced, keyed by contact kind.
+        self.contact_closed_ts: float | None = None
         self.announced_contact_open: dict[str, bool] = {}
         self.flight_recorder = FlightRecorder()
         self._current_humidity: float | None = None

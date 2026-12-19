@@ -15,6 +15,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE = _REPO_ROOT / "custom_components" / "better_thermostat"
 
 _FLAG_CONSTANTS = (
+    "CONF_MPC_V2_ADAPTIVE",
     "CONF_PROTECT_OVERHEATING",
     "CONF_NO_OFF_SYSTEM_MODE",
     "CONF_HEAT_AUTO_SWAPPED",

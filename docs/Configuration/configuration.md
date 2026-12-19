@@ -135,6 +135,10 @@ Chooses one of the **8 control algorithms**—see **[Calibration types & algorit
 - **`MPC Predictive (Beta)`** — Earlier 30-min predictive beta (higher valve wear; prefer `TPI` or `MPC v2`).
 - **`No Calibration`** — Sends target temperatures unchanged and writes no offset while keeping window pause, Summer Mode, presets, and grouping.
 
+#### `Adaptive residual heat control (MPC v2)`
+
+Off by default. With a single directly controlled valve, this option learns how long the room keeps warming after the valve closes. See the [installation and tuning guide](/setup/adaptive-thermal/).
+
 #### `MPC v2 room size` *(Default: `Auto`)*
 - **What it does:** Only used when `Calibration mode` is `(AI) MPC v2 (QP + Kalman, experimental)`. `Auto` learns the room model: it starts from the learned heat-loss rate and, for a single TRV, refits the room time constant to recorded heat-up and cool-down phases. `Small`, `Medium`, and `Large` use a fixed room model with approximate **3-hour**, **8-hour**, and **12-hour** room time constants (`tau_room_min = 180`, `480`, and `720` minutes), respectively, and switch that learning off; the disturbance estimate and the controller's error integral still adapt. See [Calibration algorithms](/calibration_algorithms/) for details.
 

@@ -303,6 +303,7 @@ def test_the_described_keys_are_the_ones_the_constants_hold():
         const.CONF_CALIBRATION,
         const.CONF_CALIBRATION_MODE,
         const.CONF_MPC_V2_PLANT_PRESET,
+        const.CONF_MPC_V2_ADAPTIVE,
         const.CONF_PROTECT_OVERHEATING,
         const.CONF_NO_OFF_SYSTEM_MODE,
         const.CONF_HEAT_AUTO_SWAPPED,

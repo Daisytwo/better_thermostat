@@ -1,35 +1,153 @@
-"""Experimental residual heat learner for Better Thermostat MPC v2."""
-from dataclasses import dataclass, field
+"""Estimate the remaining room temperature rise after a confirmed valve closure."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from math import isfinite
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .mpc_v2.io import MpcV2Input
+
 
 @dataclass
 class Profile:
+    """Running means with a minimum weight of one eighth per observation."""
+
     rise: float = 0.0
     minutes: float = 0.0
     samples: int = 0
 
-    def learn(self, rise, minutes):
-        a = 1.0 / min(self.samples + 1, 8)
-        self.rise += a * (min(2.0, max(0.0, rise)) - self.rise)
-        self.minutes += a * (minutes - self.minutes)
+    def learn(self, rise: float, minutes: float) -> None:
+        """Blend a completed coast into this profile."""
+        weight = 1.0 / min(self.samples + 1, 8)
+        self.rise += weight * (rise - self.rise)
+        self.minutes += weight * (minutes - self.minutes)
         self.samples += 1
+
+    @classmethod
+    def restore(cls, raw: object) -> Profile:
+        """Reject a damaged profile independently of the other profile."""
+        if isinstance(raw, dict):
+            rise, minutes, samples = (
+                raw.get(k) for k in ("rise", "minutes", "samples")
+            )
+            if (
+                type(samples) is int
+                and 0 <= samples <= 1_000_000
+                and isinstance(rise, (float, int))
+                and not isinstance(rise, bool)
+                and 0 <= rise <= 2
+                and isinstance(minutes, (float, int))
+                and not isinstance(minutes, bool)
+                and 0 <= minutes <= 60
+            ):
+                return cls(rise, minutes, samples)
+        return cls()
+
+
+@dataclass
+class Coast:
+    """One uninterrupted period of confirmed zero opening."""
+
+    start: float
+    initial: float
+    peak: float
+    peak_at: float
+
 
 @dataclass
 class ATL:
+    """Per-controller learner. Only completed observations survive restarts."""
+
     normal: Profile = field(default_factory=Profile)
     ventilated: Profile = field(default_factory=Profile)
     last: float | None = None
-    valve: float | None = None
+    target: float | None = None
     window: bool = False
     closed_window: float | None = None
-    cycle: tuple | None = None
+    cycle: Coast | None = None
     heated_since: float | None = None
+    last_cutoff: float | None = None
+    history: deque[tuple[float, float]] = field(default_factory=deque)
+    recent: bool = False
+    prediction: float = 0
+    status: str = "idle"
 
-    def step(self, inp, now: float, baseline: int | None) -> int | None:
-        """Observe confirmed valve feedback; never increase baseline."""
-        t, v = inp.room_temperature, inp.applied_valve_percent
-        valid = all(isfinite(x) for x in (now, t, inp.target_temperature, inp.max_opening_percent))
-        valid = valid and v is not None and isfinite(v) and 0 <= v <= 100
+    def export(self) -> dict[str, object]:
+        """Return the two profiles in JSON-compatible form."""
+        return {"normal": asdict(self.normal), "ventilated": asdict(self.ventilated)}
+
+    @classmethod
+    def restore(cls, raw: object) -> ATL:
+        """Rehydrate profiles with fresh runtime state."""
+        if not isinstance(raw, dict):
+            return cls()
+        return cls(
+            Profile.restore(raw.get("normal")), Profile.restore(raw.get("ventilated"))
+        )
+
+    def diagnostics(self) -> dict[str, object]:
+        """Describe the active profile and latest control decision."""
+        profile = self.ventilated if self.recent else self.normal
+        return {
+            "profile": "ventilated" if self.recent else "normal",
+            "samples": profile.samples,
+            "rise_kelvin": round(profile.rise, 3),
+            "minutes": round(profile.minutes, 2),
+            "predicted_rise_kelvin": round(self.prediction, 3),
+            "status": self.status,
+        }
+
+    def interrupt(self) -> None:
+        """Discard incomplete evidence while retaining learned values."""
+        self.cycle = None
+        self.heated_since = None
+        self.history.clear()
+        self.status = "paused"
+        self.prediction = 0
+
+    def _rapid_drop(self, now: float, temperature: float) -> bool:
+        # Keep a rolling five-minute reference even at high dispatch rates.
+        while self.history and now - self.history[0][0] > 300:
+            self.history.popleft()
+        if not self.history or now - self.history[-1][0] >= 15:
+            self.history.append((now, temperature))
+        return (
+            now - self.history[0][0] >= 30 and self.history[0][1] - temperature >= 0.8
+        )
+
+    def _observe(
+        self, now: float, temperature: float, valve: float, profile: Profile
+    ) -> None:
+        if valve > 0:
+            self.cycle = None
+            if valve >= 20:
+                if self.heated_since is None:
+                    self.heated_since = now
+            else:
+                self.heated_since = None
+            return
+        if self.heated_since is not None and now - self.heated_since >= 300:
+            self.cycle = Coast(now, temperature, temperature, now)
+        self.heated_since = None
+        cycle = self.cycle
+        if cycle is None:
+            return
+        if temperature > cycle.peak + 0.02:
+            cycle.peak, cycle.peak_at = temperature, now
+        rise = cycle.peak - cycle.initial
+        if now - cycle.start > 3600 or rise > 2 or cycle.peak - temperature > 1:
+            self.cycle = None
+        elif now - cycle.peak_at >= 600:
+            profile.learn(rise, (cycle.peak_at - cycle.start) / 60)
+            self.cycle = None
+
+    def step(self, inp: MpcV2Input, now: float, baseline: int | None) -> int | None:
+        """Observe applied feedback and only ever reduce the bounded MPC command."""
+        t, valve = inp.room_temperature, inp.applied_valve_percent
+        self.prediction = 0
         if inp.window_open:
             self.window = True
             self.closed_window = None
@@ -38,39 +156,60 @@ class ATL:
             self.closed_window = now if isfinite(now) else None
         gap = self.last is not None and not 0 < now - self.last <= 600
         self.last = now if isfinite(now) else None
-        if not valid or gap or inp.window_open or not inp.heating_allowed or inp.learning_paused or inp.room_temperature_from_trvs:
-            self.cycle = self.heated_since = self.valve = None
+        if (
+            gap
+            or not isfinite(now)
+            or not isfinite(t)
+            or not isfinite(inp.target_temperature)
+            or not 0 < inp.max_opening_percent <= 100
+            or valve is None
+            or not 0 <= valve <= 100
+            or baseline is None
+            or inp.window_open
+            or not inp.heating_allowed
+            or inp.learning_paused
+            or inp.room_temperature_from_trvs
+        ):
+            self.interrupt()
             return baseline
-        recent = self.closed_window is not None and 0 <= now - self.closed_window <= 3600
+
+        if self._rapid_drop(now, t):
+            self.closed_window = now
+            self.interrupt()
+            self.status = "rapid_drop"
+            return baseline
+        recent = (
+            self.closed_window is not None and 0 <= now - self.closed_window <= 3600
+        )
+        if self.recent != recent or (
+            self.target is not None and abs(self.target - inp.target_temperature) > 0.05
+        ):
+            self.interrupt()
+        self.recent, self.target = recent, inp.target_temperature
         profile = self.ventilated if recent else self.normal
-        if v >= 20:
-            if self.heated_since is None:
-                self.heated_since = now
-        elif v > 0:
-            self.heated_since = None
-        if v == 0 and self.valve is not None and self.valve >= 20 and self.heated_since is not None and now - self.heated_since >= 300:
-            self.cycle = (now, t, t, now, inp.target_temperature, recent)
-        if v == 0:
-            self.heated_since = None
-        if self.cycle is not None:
-            start, initial, peak, peak_at, target, was_recent = self.cycle
-            if v != 0 or abs(target - inp.target_temperature) > .05 or recent != was_recent or abs(t - peak) > 3:
-                self.cycle = None
-            else:
-                if t > peak + .02:
-                    peak, peak_at = t, now
-                self.cycle = (start, initial, peak, peak_at, target, was_recent)
-                elapsed = now - start
-                if elapsed >= 600 and now - peak_at >= 600 and elapsed <= 3600:
-                    profile.learn(peak - initial, (peak_at - start) / 60)
-                    self.cycle = None
-                elif elapsed > 3600:
-                    self.cycle = None
-        self.valve = v
-        if baseline is None or profile.samples < 3 or inp.target_temperature - t > 1:
+        self._observe(now, t, valve, profile)
+        self.status = "learning" if profile.samples < 3 else "ready"
+        if profile.samples < 3 or inp.target_temperature - t > 1:
             return baseline
-        if v >= 20 or self.cycle is not None:
-            remaining = 1.0 if self.cycle is None else max(0.0, 1 - (now-self.cycle[0])/max(60,profile.minutes*60))
-            if t + min(0.8, profile.rise * 0.7 * remaining) >= inp.target_temperature:
-                return 0
+        remaining = 1.0
+        if self.cycle is not None:
+            remaining = max(
+                0.0, 1 - (now - self.cycle.start) / max(60, profile.minutes * 60)
+            )
+        elif valve < 20 or (
+            self.last_cutoff is not None and 0 <= now - self.last_cutoff < 2700
+        ):
+            return baseline
+        # The MPC already accounts for outdoor losses. Discount residual heat
+        # further in cold weather, never extrapolate above the learned rise.
+        outdoor = getattr(inp, "outdoor_temperature", None)
+        factor = 1.0
+        if outdoor is not None and isfinite(outdoor):
+            factor = min(1.0, max(0.0, (outdoor + 5) / 15))
+        self.prediction = min(0.8, profile.rise * 0.7 * remaining * factor)
+        if self.prediction > 0 and t + self.prediction >= inp.target_temperature:
+            if valve > 0 and baseline > 0:
+                self.last_cutoff = now
+            self.status = "coasting"
+            return 0
         return baseline

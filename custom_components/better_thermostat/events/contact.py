@@ -398,6 +398,8 @@ async def _announce_contact_change(self: BetterThermostat, role: ContactRole) ->
     goes to the logbook; the state is still published.
     """
     if self.kernel_state.window_detection:
+        if not self.contact_open:
+            self.contact_closed_ts = self.clock.now().timestamp()
         await _fire_contact_logbook_entry(self, role)
     _request_control(self)
 
