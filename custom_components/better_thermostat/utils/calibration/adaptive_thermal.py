@@ -21,10 +21,12 @@ class Profile:
 
     def learn(self, rise: float, minutes: float) -> None:
         """Blend a completed coast into this profile."""
+        if not (0 <= rise <= 2 and 0 <= minutes <= 60):
+            return
         weight = 1.0 / min(self.samples + 1, 8)
         self.rise += weight * (rise - self.rise)
         self.minutes += weight * (minutes - self.minutes)
-        self.samples += 1
+        self.samples = min(self.samples + 1, 1_000_000)
 
     @classmethod
     def restore(cls, raw: object) -> Profile:
