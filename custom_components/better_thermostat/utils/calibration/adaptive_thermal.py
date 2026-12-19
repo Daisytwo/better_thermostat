@@ -1,14 +1,28 @@
-"""Estimate the remaining room temperature rise after a confirmed valve closure."""
+"""Estimate the remaining room temperature rise after heating stops."""
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from math import isfinite
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from .mpc_v2.io import MpcV2Input
+
+
+class HeatingFeedback(NamedTuple):
+    """Evidence for the learner only. Unknown or weak evidence breaks a cycle."""
+
+    source: str
+    heating: bool | None
+
+    @classmethod
+    def from_position(cls, position: float | None) -> HeatingFeedback:
+        """Require a substantial opening before learning a subsequent closure."""
+        if position is None or not 0 <= position <= 100 or 0 < position < 20:
+            return cls("valve", None)
+        return cls("valve", position > 0)
 
 
 @dataclass
@@ -68,6 +82,7 @@ class ATL:
     indirect_normal: Profile = field(default_factory=Profile)
     indirect_ventilated: Profile = field(default_factory=Profile)
     indirect: bool = False
+    source: str = "valve"
     last: float | None = None
     target: float | None = None
     window: bool = False
@@ -81,7 +96,7 @@ class ATL:
     status: str = "idle"
 
     def export(self) -> dict[str, object]:
-        """Return the two profiles in JSON-compatible form."""
+        """Return the direct and indirect profiles in JSON-compatible form."""
         return {
             "normal": asdict(self.normal),
             "ventilated": asdict(self.ventilated),
@@ -106,7 +121,7 @@ class ATL:
         profile = self._profile(self.recent)
         return {
             "profile": "ventilated" if self.recent else "normal",
-            "evidence": "setpoint" if self.indirect else "valve",
+            "evidence": self.source,
             "samples": profile.samples,
             "rise_kelvin": round(profile.rise, 3),
             "minutes": round(profile.minutes, 2),
@@ -138,15 +153,12 @@ class ATL:
         )
 
     def _observe(
-        self, now: float, temperature: float, valve: float, profile: Profile
+        self, now: float, temperature: float, heating: bool, profile: Profile
     ) -> None:
-        if valve > 0:
+        if heating:
             self.cycle = None
-            if valve >= 20:
-                if self.heated_since is None:
-                    self.heated_since = now
-            else:
-                self.heated_since = None
+            if self.heated_since is None:
+                self.heated_since = now
             return
         if self.heated_since is not None and now - self.heated_since >= 300:
             self.cycle = Coast(now, temperature, temperature, now)
@@ -165,16 +177,17 @@ class ATL:
 
     def step(self, inp: MpcV2Input, now: float, baseline: int | None) -> int | None:
         """Observe applied feedback and only ever reduce the bounded MPC command."""
-        t, valve = inp.room_temperature, inp.applied_valve_percent
-        indirect = getattr(inp, "adaptive_indirect", False)
-        if indirect != self.indirect:
+        t = inp.room_temperature
+        feedback = (
+            HeatingFeedback(inp.indirect_source, inp.indirect_heat_requested)
+            if inp.adaptive_indirect
+            else HeatingFeedback.from_position(inp.applied_valve_percent)
+        )
+        if inp.adaptive_indirect != self.indirect or feedback.source != self.source:
             self.interrupt()
-            self.last_cutoff = None
-        self.indirect = indirect
-        if indirect:
-            demand = getattr(inp, "indirect_heat_requested", None)
-            # Binary demand evidence is used only by the learner, never MPC.
-            valve = None if demand is None else (100.0 if demand else 0.0)
+        self.indirect = inp.adaptive_indirect
+        self.source = feedback.source
+        heating = feedback.heating
         self.prediction = 0
         if inp.window_open:
             self.window = True
@@ -190,8 +203,7 @@ class ATL:
             or not isfinite(t)
             or not isfinite(inp.target_temperature)
             or not 0 < inp.max_opening_percent <= 100
-            or valve is None
-            or not 0 <= valve <= 100
+            or heating is None
             or baseline is None
             or inp.window_open
             or not inp.heating_allowed
@@ -215,22 +227,23 @@ class ATL:
             self.interrupt()
         self.recent, self.target = recent, inp.target_temperature
         profile = self._profile(recent)
-        self._observe(now, t, valve, profile)
-        self.status = "learning" if profile.samples < (5 if self.indirect else 3) else "ready"
-        if profile.samples < (5 if self.indirect else 3) or inp.target_temperature - t > 1:
+        self._observe(now, t, heating, profile)
+        required = 5 if self.indirect else 3
+        self.status = "learning" if profile.samples < required else "ready"
+        if profile.samples < required or inp.target_temperature - t > 1:
             return baseline
         remaining = 1.0
         if self.cycle is not None:
             remaining = max(
                 0.0, 1 - (now - self.cycle.start) / max(60, profile.minutes * 60)
             )
-        elif valve < 20 or (
+        elif not heating or (
             self.last_cutoff is not None and 0 <= now - self.last_cutoff < 2700
         ):
             return baseline
         # The MPC already accounts for outdoor losses. Discount residual heat
         # further in cold weather, never extrapolate above the learned rise.
-        outdoor = getattr(inp, "outdoor_temperature", None)
+        outdoor = inp.outdoor_temperature
         factor = 1.0
         if outdoor is not None and isfinite(outdoor):
             factor = min(1.0, max(0.0, (outdoor + 5) / 15))
@@ -238,7 +251,7 @@ class ATL:
         if self.indirect:
             self.prediction = min(0.4, self.prediction * 0.5)
         if self.prediction > 0 and t + self.prediction >= inp.target_temperature:
-            if valve > 0 and baseline > 0:
+            if heating and baseline > 0:
                 self.last_cutoff = now
             self.status = "coasting"
             return 0

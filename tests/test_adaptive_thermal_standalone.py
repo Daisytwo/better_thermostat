@@ -19,6 +19,10 @@ ATL = module.ATL
 def inp(t=20, v=50, window=False, **kw):
     d = {
         "room_temperature": t,
+        "adaptive_indirect": False,
+        "indirect_source": "setpoint",
+        "indirect_heat_requested": None,
+        "outdoor_temperature": None,
         "applied_valve_percent": v,
         "window_open": window,
         "target_temperature": 21,
@@ -90,28 +94,50 @@ class Tests(unittest.TestCase):
 class IndirectTests(unittest.TestCase):
     def test_learns_without_valve_feedback(self):
         a = ATL()
-        for start in range(0, 5 * 2100, 2100):
+        for start in range(0, 5 * 2400, 2400):
             for dt, t, demand in [
-                (0, 20, True), (300, 20.2, True),
-                (600, 20.3, False), (900, 20.8, False),
-                (1200, 20.9, False), (1500, 20.9, False),
+                (0, 20, True),
+                (300, 20.2, True),
+                (600, 20.3, False),
+                (900, 20.8, False),
+                (1200, 20.9, False),
+                (1500, 20.9, False),
                 (1800, 20.9, False),
+                # Gradual cooling between cycles avoids simulating a window opening.
+                (2100, 20.45, False),
             ]:
-                a.step(inp(t, None, adaptive_indirect=True,
-                           indirect_heat_requested=demand), start + dt, 50)
+                a.step(
+                    inp(
+                        t, None, adaptive_indirect=True, indirect_heat_requested=demand
+                    ),
+                    start + dt,
+                    50,
+                )
         self.assertEqual(a.indirect_normal.samples, 5)
         self.assertEqual(a.normal.samples, 0)
         self.assertAlmostEqual(a.indirect_normal.rise, 0.6)
         self.assertEqual(ATL.restore(a.export()).indirect_normal.samples, 5)
-        self.assertEqual(a.step(inp(20.85, None, adaptive_indirect=True,
-                                   indirect_heat_requested=True), 10500, 50), 0)
+        self.assertEqual(
+            a.step(
+                inp(20.85, None, adaptive_indirect=True, indirect_heat_requested=True),
+                12000,
+                50,
+            ),
+            0,
+        )
 
     def test_missing_demand_falls_back(self):
         a = ATL()
         a.indirect_normal.samples = 10
         a.indirect_normal.rise = 1
-        self.assertEqual(a.step(inp(20.9, None, adaptive_indirect=True,
-                                   indirect_heat_requested=None), 0, 40), 40)
+        self.assertEqual(
+            a.step(
+                inp(20.9, None, adaptive_indirect=True, indirect_heat_requested=None),
+                0,
+                40,
+            ),
+            40,
+        )
 
 
 if __name__ == "__main__":

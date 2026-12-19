@@ -638,3 +638,123 @@ def test_an_unavailable_trv_is_no_reference() -> None:
     assert _debug_number(balance, "distributed_valve_pct") == _debug_number(
         balance, "group_valve_pct"
     )
+
+
+@pytest.mark.parametrize("source", ["valve", "hvac_action", "setpoint"])
+def test_indirect_heating_history_learns_and_stops_early(monkeypatch, source):
+    from homeassistant.components.climate.const import HVACAction
+
+    from custom_components.better_thermostat.utils.calibration.mpc_v2 import compute
+
+    seen = _capture_controller_input(monkeypatch)
+    trv = _make_trv("climate.x", current_temperature=20, supports_valve=False)
+    trv.hvac_mode = HVACMode.HEAT
+    trv.advanced["mpc_v2_adaptive"] = True
+    bt = _make_bt(real_trvs={trv.entity_id: trv})
+    bt.contact_closed_ts = None
+    now = 100
+    monkeypatch.setattr(compute, "time", lambda: now)
+
+    def dispatch(temperature, heating):
+        nonlocal now
+        now += 300
+        bt.room_temperature = temperature
+        if source == "valve":
+            trv.valve_position = 70 if heating else 0
+        elif source == "hvac_action":
+            trv.hvac_action = HVACAction.HEATING if heating else HVACAction.IDLE
+        else:
+            trv.confirmed_setpoint = 22 if heating else 19.5
+        result, direct = _compute_mpc_v2_balance(bt, trv.entity_id)
+        assert not direct and result is not None
+        assert seen[-1].applied_valve_percent is None
+        return result.valve_percent
+
+    for _ in range(5):
+        for temperature, heating in [
+            (20, True),
+            (20.1, True),
+            (20.2, False),
+            (20.8, False),
+            (20.8, False),
+            (20.8, False),
+            (20.5, False),
+        ]:
+            dispatch(temperature, heating)
+    assert dispatch(20.85, True) == 0
+    balance = _published_balance(trv)
+    assert not balance["apply_valve"]
+    diagnostics = balance["debug"]["adaptive"]
+    assert diagnostics["samples"] == 5
+    assert diagnostics["evidence"] == source
+    assert diagnostics["status"] == "coasting"
+
+
+def test_unconfirmed_or_ambiguous_demand_pauses_learning(monkeypatch):
+    from custom_components.better_thermostat import calibration
+
+    trv = _make_trv("climate.x", current_temperature=20, supports_valve=False)
+    bt = _make_bt(real_trvs={trv.entity_id: trv})
+    feedback = calibration._indirect_heating_feedback
+    assert feedback(bt, trv).heating is None
+    trv.hvac_mode = HVACMode.HEAT
+    assert feedback(bt, trv).heating is None
+    trv.confirmed_setpoint = 20
+    assert feedback(bt, trv).heating is None
+    trv.confirmed_setpoint = 22
+    trv.target_temperature_received = False
+    assert feedback(bt, trv).heating is None
+    trv.target_temperature_received = True
+    trv.advanced["calibration"] = CalibrationOutput.LOCAL_BASED
+    monkeypatch.setattr(
+        calibration, "local_calibration_shifts_setpoint", lambda *_: True
+    )
+    trv.last_calibration = -3
+    assert feedback(bt, trv).heating is False
+
+
+@pytest.mark.parametrize(
+    "channel", [CalibrationOutput.TARGET_TEMP_BASED, CalibrationOutput.LOCAL_BASED]
+)
+async def test_residual_heat_reaches_the_device_channel(hass, channel):
+    from homeassistant.components.climate.const import HVACAction
+
+    from custom_components.better_thermostat.calibration import (
+        calculate_calibration_local,
+        calculate_calibration_setpoint,
+    )
+    from custom_components.better_thermostat.utils.calibration.adaptive_thermal import (
+        ATL,
+        Profile,
+    )
+    from custom_components.better_thermostat.utils.calibration.mpc import build_mpc_key
+
+    trv = _make_trv("climate.x", current_temperature=20, supports_valve=False)
+    trv.advanced["calibration"] = channel
+    trv.hvac_mode = HVACMode.HEAT
+    trv.advanced["mpc_v2_adaptive"] = True
+    trv.confirmed_setpoint = 21
+    trv.target_temp_step = 0.1
+    trv.local_calibration_step = 0.1
+    bt = _make_bt(real_trvs={trv.entity_id: trv})
+    bt.contact_closed_ts = None
+    bt.hass = hass
+    bt.hvac_action = HVACAction.HEATING
+    bt.room_temperature = 20.8
+
+    state = bt.state_mgr.get_mpc_v2_live(
+        build_mpc_key(bt, trv.entity_id), MpcV2Params()
+    )
+    state.adaptive = ATL(indirect_normal=Profile(0.8, 10, 5))
+    calculate = (
+        calculate_calibration_setpoint
+        if channel == CalibrationOutput.TARGET_TEMP_BASED
+        else calculate_calibration_local
+    )
+    value = calculate(bt, trv.entity_id)
+    assert value is not None
+    if channel == CalibrationOutput.TARGET_TEMP_BASED:
+        assert value <= 19.5
+    else:
+        assert 20 + value >= 21.5
+    assert not _published_balance(trv)["apply_valve"]
