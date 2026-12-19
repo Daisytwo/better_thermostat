@@ -65,6 +65,9 @@ class ATL:
 
     normal: Profile = field(default_factory=Profile)
     ventilated: Profile = field(default_factory=Profile)
+    indirect_normal: Profile = field(default_factory=Profile)
+    indirect_ventilated: Profile = field(default_factory=Profile)
+    indirect: bool = False
     last: float | None = None
     target: float | None = None
     window: bool = False
@@ -79,7 +82,12 @@ class ATL:
 
     def export(self) -> dict[str, object]:
         """Return the two profiles in JSON-compatible form."""
-        return {"normal": asdict(self.normal), "ventilated": asdict(self.ventilated)}
+        return {
+            "normal": asdict(self.normal),
+            "ventilated": asdict(self.ventilated),
+            "indirect_normal": asdict(self.indirect_normal),
+            "indirect_ventilated": asdict(self.indirect_ventilated),
+        }
 
     @classmethod
     def restore(cls, raw: object) -> ATL:
@@ -87,20 +95,29 @@ class ATL:
         if not isinstance(raw, dict):
             return cls()
         return cls(
-            Profile.restore(raw.get("normal")), Profile.restore(raw.get("ventilated"))
+            Profile.restore(raw.get("normal")),
+            Profile.restore(raw.get("ventilated")),
+            Profile.restore(raw.get("indirect_normal")),
+            Profile.restore(raw.get("indirect_ventilated")),
         )
 
     def diagnostics(self) -> dict[str, object]:
         """Describe the active profile and latest control decision."""
-        profile = self.ventilated if self.recent else self.normal
+        profile = self._profile(self.recent)
         return {
             "profile": "ventilated" if self.recent else "normal",
+            "evidence": "setpoint" if self.indirect else "valve",
             "samples": profile.samples,
             "rise_kelvin": round(profile.rise, 3),
             "minutes": round(profile.minutes, 2),
             "predicted_rise_kelvin": round(self.prediction, 3),
             "status": self.status,
         }
+
+    def _profile(self, recent: bool) -> Profile:
+        if self.indirect:
+            return self.indirect_ventilated if recent else self.indirect_normal
+        return self.ventilated if recent else self.normal
 
     def interrupt(self) -> None:
         """Discard incomplete evidence while retaining learned values."""
@@ -149,6 +166,15 @@ class ATL:
     def step(self, inp: MpcV2Input, now: float, baseline: int | None) -> int | None:
         """Observe applied feedback and only ever reduce the bounded MPC command."""
         t, valve = inp.room_temperature, inp.applied_valve_percent
+        indirect = getattr(inp, "adaptive_indirect", False)
+        if indirect != self.indirect:
+            self.interrupt()
+            self.last_cutoff = None
+        self.indirect = indirect
+        if indirect:
+            demand = getattr(inp, "indirect_heat_requested", None)
+            # Binary demand evidence is used only by the learner, never MPC.
+            valve = None if demand is None else (100.0 if demand else 0.0)
         self.prediction = 0
         if inp.window_open:
             self.window = True
@@ -188,10 +214,10 @@ class ATL:
         ):
             self.interrupt()
         self.recent, self.target = recent, inp.target_temperature
-        profile = self.ventilated if recent else self.normal
+        profile = self._profile(recent)
         self._observe(now, t, valve, profile)
-        self.status = "learning" if profile.samples < 3 else "ready"
-        if profile.samples < 3 or inp.target_temperature - t > 1:
+        self.status = "learning" if profile.samples < (5 if self.indirect else 3) else "ready"
+        if profile.samples < (5 if self.indirect else 3) or inp.target_temperature - t > 1:
             return baseline
         remaining = 1.0
         if self.cycle is not None:
@@ -209,6 +235,8 @@ class ATL:
         if outdoor is not None and isfinite(outdoor):
             factor = min(1.0, max(0.0, (outdoor + 5) / 15))
         self.prediction = min(0.8, profile.rise * 0.7 * remaining * factor)
+        if self.indirect:
+            self.prediction = min(0.4, self.prediction * 0.5)
         if self.prediction > 0 and t + self.prediction >= inp.target_temperature:
             if valve > 0 and baseline > 0:
                 self.last_cutoff = now
