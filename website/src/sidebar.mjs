@@ -29,6 +29,7 @@ export const sidebar = [
         link: "/optimal-settings/algorithm-selection/",
       },
       { label: "All settings reference", link: "/configuration/" },
+      { label: "Adaptive residual heat (MPC v2)", link: "/setup/adaptive-thermal/" },
       { label: "Presets", link: "/setup/presets/" },
       { label: "Entities & attributes", link: "/setup/entities/" },
     ],

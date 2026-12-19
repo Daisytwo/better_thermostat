@@ -66,6 +66,7 @@ from .utils.const import (
     CONF_HUMIDITY_SENSOR,
     CONF_KEEP_SENSOR_SELECTION,
     CONF_MODEL,
+    CONF_MPC_V2_ADAPTIVE,
     CONF_MPC_V2_PLANT_PRESET,
     CONF_NO_OFF_SYSTEM_MODE,
     CONF_OFF_TEMPERATURE,
@@ -313,6 +314,7 @@ _AdvancedDraft = TypedDict(  # noqa: UP013
         "calibration": StoredChoice,
         "calibration_mode": StoredChoice,
         "mpc_v2_plant_preset": NotRequired[StoredChoice],
+        "mpc_v2_adaptive": bool,
         "protect_overheating": bool,
         "no_off_system_mode": bool,
         "heat_auto_swapped": bool,
@@ -507,6 +509,7 @@ def _stored_advanced(draft: _AdvancedDraft) -> TrvAdvanced:
     }
     if CONF_MPC_V2_PLANT_PRESET in draft:
         stored[CONF_MPC_V2_PLANT_PRESET] = draft[CONF_MPC_V2_PLANT_PRESET]
+    stored[CONF_MPC_V2_ADAPTIVE] = draft[CONF_MPC_V2_ADAPTIVE]
     stored[CONF_PROTECT_OVERHEATING] = draft[CONF_PROTECT_OVERHEATING]
     stored[CONF_NO_OFF_SYSTEM_MODE] = draft[CONF_NO_OFF_SYSTEM_MODE]
     stored[CONF_HEAT_AUTO_SWAPPED] = draft[CONF_HEAT_AUTO_SWAPPED]
@@ -781,6 +784,11 @@ def _build_advanced_fields(
             ),
         )
     ] = MPC_V2_PLANT_PRESET_SELECTOR
+    ordered[
+        vol.Optional(
+            CONF_MPC_V2_ADAPTIVE, default=get_bool(CONF_MPC_V2_ADAPTIVE, False)
+        )
+    ] = bool
 
     ordered[
         vol.Optional(
@@ -834,6 +842,7 @@ def _normalize_advanced_submission(
             data.get(CONF_CALIBRATION_MODE, default_calibration_mode),
             default_calibration_mode,
         ),
+        CONF_MPC_V2_ADAPTIVE: _as_bool(data.get(CONF_MPC_V2_ADAPTIVE), False),
         CONF_PROTECT_OVERHEATING: _as_bool(data.get(CONF_PROTECT_OVERHEATING), False),
         CONF_NO_OFF_SYSTEM_MODE: _as_bool(data.get(CONF_NO_OFF_SYSTEM_MODE), False),
         CONF_HEAT_AUTO_SWAPPED: _as_bool(data.get(CONF_HEAT_AUTO_SWAPPED), False),

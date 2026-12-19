@@ -37,6 +37,11 @@ class MpcV2Input:
     room_temperature_from_trvs: bool = False
     bt_name: str | None = None
     entity_id: str | None = None
+    adaptive: bool = False
+    contact_closed_ts: float | None = None
+    # Indirect demand evidence, not a measured valve position.
+    indirect_heat_requested: bool | None = None
+    adaptive_indirect: bool = False
 
 
 @dataclass

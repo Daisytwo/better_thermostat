@@ -118,3 +118,24 @@ async def test_a_stored_flow_temperature_is_ignored_and_dropped(hass, fake_trv):
         STORED_KEY not in bundle["advanced"]
         for bundle in entry.options[CONF_THERMOSTAT]
     )
+
+
+@pytest.mark.parametrize("fake_trv", [MPC_V2_VALVE_TRV], indirect=True)
+async def test_adaptive_option_reloads_and_exposes_diagnostics(hass, fake_trv):
+    """Existing entries opt in through options and keep that choice."""
+    set_room_sensor(hass, 17.0)
+    entry = make_entry(fake_trv.profile)
+    await setup_entry(hass, entry)
+    bt = await wait_for_startup(hass, entry)
+    live = await _live_controllers(hass, bt, 23.0)
+    assert all(state.adaptive is None for state in live.values())
+
+    await click_through_the_options(hass, entry, mpc_v2_adaptive=True)
+    await hass.async_block_till_done()
+    bt = await wait_for_startup(hass, entry)
+    live = await _live_controllers(hass, bt, 24.0)
+    assert all(state.adaptive is not None for state in live.values())
+    diagnostics = bt.extra_state_attributes["mpc_v2_adaptive"]
+    assert isinstance(diagnostics, dict) and diagnostics["profile"] == "normal"
+    await click_through_the_options(hass, entry)
+    assert entry.options[CONF_THERMOSTAT][0]["advanced"]["mpc_v2_adaptive"] is True

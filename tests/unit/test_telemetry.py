@@ -423,6 +423,7 @@ class TestTelemetryAttributes:
             CalibrationMode.MPC_V2_CALIBRATION,
             {
                 "controller_version": "v2",
+                "adaptive": {"profile": "normal"},
                 **dict.fromkeys(
                     (
                         "T_room_hat",

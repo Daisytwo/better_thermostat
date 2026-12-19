@@ -76,6 +76,7 @@ from custom_components.better_thermostat.utils.calibration.tpi import (
     sanitize_tpi_state,
 )
 from custom_components.better_thermostat.utils.const import (
+    CONF_MPC_V2_ADAPTIVE,
     CONF_MPC_V2_PLANT_PRESET,
     CONF_PROTECT_OVERHEATING,
     CalibrationMode,
@@ -920,6 +921,27 @@ def _compute_mpc_v2_balance(
     # group takes the command of that one step. Outside a control cycle each
     # call is a step of its own.
     cycle = self.dispatched_control_cycle if is_multi_trv else None
+    adaptive = (
+        advanced_flag(advanced, CONF_MPC_V2_ADAPTIVE)
+        and not is_multi_trv
+    )
+    indirect = adaptive and not _supports_direct_valve_control(self, entity_id)
+    indirect_demand = None
+    if indirect and trv_state.target_temperature_received:
+        confirmed = trv_state.confirmed_setpoint
+        current = trv_state.current_temperature
+        if (
+            configured_calibration_output(advanced) == CalibrationOutput.TARGET_TEMP_BASED
+            and confirmed is not None
+            and current is not None
+            and math.isfinite(confirmed)
+            and math.isfinite(current)
+            and trv_state.hvac_mode in (HVACMode.HEAT, HVACMode.AUTO)
+        ):
+            if confirmed >= current + 0.5:
+                indirect_demand = True
+            elif confirmed <= current - 0.5:
+                indirect_demand = False
     try:
         mpc_v2_state = state_mgr.get_mpc_v2_live(mpc_key, v2_params)
         if cycle is not None and mpc_v2_state.stepped_cycle is cycle:
@@ -938,6 +960,10 @@ def _compute_mpc_v2_balance(
                     outdoor_temperature=outdoor_temperature,
                     max_opening_percent=max_opening_percent,
                     applied_valve_percent=controller_applied_percent,
+                    adaptive=adaptive,
+                    adaptive_indirect=indirect,
+                    indirect_heat_requested=indirect_demand,
+                    contact_closed_ts=self.contact_closed_ts if adaptive else None,
                     learning_paused=self.learning_held,
                     room_temperature_from_trvs=(
                         self.kernel_state.control_mode.mode
@@ -1001,6 +1027,10 @@ def _compute_mpc_v2_balance(
         },
     )
 
+    if adaptive and mpc_v2_state.adaptive is not None:
+        trv_state.calibration_balance["debug"]["adaptive"] = (
+            mpc_v2_state.adaptive.diagnostics()
+        )
     self.schedule_save_state()
 
     trv_output = replace(

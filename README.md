@@ -8,6 +8,8 @@
 
 **Full documentation & Interactive Configurator: <https://better-thermostat.org/>**
 
+[Adaptive residual heat control (MPC v2) — installation / Installation auf Deutsch](docs/setup/adaptive-thermal.md)
+
 ## What is Better Thermostat?
 
 1. **Fixes the physical radiator sensor flaw:** Every smart radiator thermostat (TRV) measures temperature millimeters away from its own `55–70 °C` hot water pipe, causing it to read several degrees too warm and shut off while your room is still cold.

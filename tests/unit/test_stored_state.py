@@ -271,12 +271,13 @@ def test_every_dataclass_field_has_exactly_one_stored_key(
     """A field added to a persisted dataclass cannot go unwritten.
 
     The stored keys are the field names, with the legacy store names
-    substituted, and every key is required.
+    substituted. Only opted-in controllers add an adaptive profile.
     """
     expected = {renamed.get(f.name, f.name) for f in fields(persisted)}
     assert set(renamed) <= {f.name for f in fields(persisted)}
-    assert stored.__required_keys__ == expected
-    assert stored.__optional_keys__ == frozenset()
+    optional = {"adaptive"} if stored is StoredMpcV2State else set()
+    assert stored.__required_keys__ == expected - optional
+    assert stored.__optional_keys__ == optional
 
 
 _WRITERS: list[tuple[Callable[[], Mapping[str, object]], type]] = [
@@ -299,3 +300,14 @@ def test_each_writer_emits_exactly_its_stored_keys(
 ):
     """A writer produces every key of its on-disk shape and nothing else."""
     assert set(write()) == stored.__required_keys__
+
+
+def test_adaptive_state_is_optional_and_copied():
+    profile = {"rise": 0.42, "minutes": 10, "samples": 5}
+    state = MpcV2StateData(adaptive={"normal": profile})
+    written = write_mpc_v2_state(state)
+    profile["rise"] = 1.0
+    assert written["adaptive"] == {
+        "normal": {"rise": 0.42, "minutes": 10, "samples": 5}
+    }
+    assert "adaptive" not in write_mpc_v2_state(MpcV2StateData())

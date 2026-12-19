@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import json
 import logging
-from typing import Literal, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict
 
 from custom_components.better_thermostat.utils.calibration.mpc import MpcDebugInfo
 from custom_components.better_thermostat.utils.calibration.pid import PIDDebugInfo
@@ -80,6 +80,7 @@ MpcV2BalanceDebugInfo = TypedDict(  # noqa: UP013
         "group_valve_pct": float,
         "distributed_valve_pct": float,
         "controller_version": Literal["v2"],
+        "adaptive": NotRequired[dict[str, object]],
         "reid_tau_room": float | None,
         "reid_gain": float | None,
     },
@@ -410,6 +411,8 @@ def collect_mpc_v2_debug_attrs(bt: TelemetrySource) -> dict[str, object]:
     if debug is None:
         return out
 
+    if "adaptive" in debug:
+        out["mpc_v2_adaptive"] = debug["adaptive"]
     for src_key, dst_key, decimals in _MPC_V2_FIELDS:
         if (value := _to_float(debug.get(src_key))) is not None:
             out[dst_key] = round(value, decimals)
@@ -433,6 +436,7 @@ TELEMETRY_ATTRIBUTES: frozenset[str] = frozenset(
         "calibration_balance",
         ATTR_PID_MEASUREMENT_SLOPE,
         *(dst_key for _, dst_key, _ in _PID_SCALAR_FIELDS),
+        "mpc_v2_adaptive",
         *(dst_key for _, dst_key, _ in _MPC_V2_FIELDS),
     }
 )
