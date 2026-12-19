@@ -78,3 +78,10 @@ warnings and numerical warnings from deliberate non-finite QP inputs.
 - The additional standalone trace dropped 0.9 K in five minutes between
   heating cycles, which triggered ventilation detection. Added gradual
   cooling to exercise normal operation and verified ventilation separately.
+- Final verification of c052bc7c included five-cycle histories for each
+  indirect feedback source and Home Assistant setup with a setpoint-only
+  helper, an offset thermostat and a directly controlled valve. All eight
+  pytest groups passed with 18,903 successes and two conditional skips.
+  Combined coverage was 98.74% overall and 100% in the learner (56 branches).
+  All 127 coverage floors, Ruff, Pyrefly and documentation link checks passed.
+  Physical thermostats were not available for testing.
