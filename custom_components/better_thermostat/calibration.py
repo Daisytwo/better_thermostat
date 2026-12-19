@@ -924,8 +924,24 @@ def _compute_mpc_v2_balance(
     adaptive = (
         advanced_flag(advanced, CONF_MPC_V2_ADAPTIVE)
         and not is_multi_trv
-        and _supports_direct_valve_control(self, entity_id)
     )
+    indirect = adaptive and not _supports_direct_valve_control(self, entity_id)
+    indirect_demand = None
+    if indirect and trv_state.target_temperature_received:
+        confirmed = trv_state.confirmed_setpoint
+        current = trv_state.current_temperature
+        if (
+            configured_calibration_output(advanced) == CalibrationOutput.TARGET_TEMP_BASED
+            and confirmed is not None
+            and current is not None
+            and math.isfinite(confirmed)
+            and math.isfinite(current)
+            and trv_state.hvac_mode in (HVACMode.HEAT, HVACMode.AUTO)
+        ):
+            if confirmed >= current + 0.5:
+                indirect_demand = True
+            elif confirmed <= current - 0.5:
+                indirect_demand = False
     try:
         mpc_v2_state = state_mgr.get_mpc_v2_live(mpc_key, v2_params)
         if cycle is not None and mpc_v2_state.stepped_cycle is cycle:
@@ -945,6 +961,8 @@ def _compute_mpc_v2_balance(
                     max_opening_percent=max_opening_percent,
                     applied_valve_percent=controller_applied_percent,
                     adaptive=adaptive,
+                    adaptive_indirect=indirect,
+                    indirect_heat_requested=indirect_demand,
                     contact_closed_ts=self.contact_closed_ts if adaptive else None,
                     learning_paused=self.learning_held,
                     room_temperature_from_trvs=(
