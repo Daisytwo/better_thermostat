@@ -51,3 +51,11 @@ The other two exercised the stored-key contract and telemetry inventory.
 Kept the legacy golden payload byte-identical, explicitly tested the optional
 field, copied nested profile data and included the new diagnostic in the
 recorder exclusion check. All 127 tests in the five affected suites passed.
+
+Final verification of code revision 39d96ab0 on Home Assistant 2026.12.0
+and Python 3.14.10 covered the entire suite in eight pytest groups.
+18,890 passed, zero failed, two skipped (retired naming backlog and
+no user-specified replay sequence). Combined line and branch coverage
+reached 98.74% overall and 100% for adaptive_thermal.py, including all
+48 branches. All 127 module floors passed. The run reported dependency
+warnings and numerical warnings from deliberate non-finite QP inputs.
