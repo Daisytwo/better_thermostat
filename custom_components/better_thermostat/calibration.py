@@ -1335,6 +1335,10 @@ def _heating_power_adjust(
 # the same; the drop clears the hysteresis of a TRV that works in half degrees.
 _DOSE_OPEN_LEAD_K: Final = 2.0
 _DOSE_CLOSED_DROP_K: Final = 1.0
+# A closed valve keeps the command it has until the new one is this far away.
+# TRVs read in half degrees and flip between two of them for hours; following
+# every flip wakes the radio and changes nothing about the valve.
+_DOSE_CLOSED_HOLD_K: Final = 1.0
 
 
 def _heat_dose_adjust(
@@ -1355,6 +1359,13 @@ def _heat_dose_adjust(
         demand = max(demand, _DOSE_OPEN_LEAD_K)
     else:
         demand = min(demand, -_DOSE_CLOSED_DROP_K)
+        if ctx.in_force is not None:
+            sent = ctx.boost_sign * (ctx.in_force - ctx.valve_neutral)
+            if (
+                sent <= -_DOSE_CLOSED_DROP_K
+                and abs(demand - sent) < _DOSE_CLOSED_HOLD_K
+            ):
+                return ctx.in_force, skip_post
     return ctx.valve_neutral + ctx.boost_sign * demand, skip_post
 
 
@@ -1600,6 +1611,7 @@ def calculate_calibration_local(self: BetterThermostat, entity_id: str) -> float
                     + _cur_target_temperature
                     - _cur_trv_temperature
                 ),
+                in_force=_current_trv_calibration,
             ),
         )
 
@@ -1768,6 +1780,7 @@ def calculate_calibration_setpoint(
                     boost_sign=1.0,
                     boost_neutral=_cur_target_temperature,
                     valve_neutral=_cur_target_temperature,
+                    in_force=None,
                 ),
             )
         return None
@@ -1858,6 +1871,7 @@ def calculate_calibration_setpoint(
                 boost_sign=1.0,
                 boost_neutral=_cur_trv_temperature,
                 valve_neutral=_cur_trv_temperature,
+                in_force=self.real_trvs[entity_id].commanded_setpoint,
             ),
         )
 

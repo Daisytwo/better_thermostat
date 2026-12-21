@@ -223,3 +223,49 @@ def test_the_valve_is_open_or_shut_and_nothing_between(
     assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(
         setpoint if action == HVACAction.HEATING else 21.0
     )
+
+
+def test_a_closed_valve_keeps_its_command_while_the_trv_flickers(valve):
+    """A reading that flips by half a degree is not worth a new command."""
+    valve.hvac_action = HVACAction.IDLE
+    trv = valve.real_trvs[TRV]
+    trv.commanded_setpoint = calculate_calibration_setpoint(valve, TRV)
+    assert trv.commanded_setpoint == pytest.approx(21.0)
+    for reading in (22.5, 22.0, 22.5):
+        trv.current_temperature = reading
+        assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(21.0)
+
+
+def test_a_closed_valve_is_commanded_again_once_it_could_open(valve):
+    """Too close to the TRV's own reading, the old command no longer closes."""
+    valve.hvac_action = HVACAction.IDLE
+    trv = valve.real_trvs[TRV]
+    trv.commanded_setpoint = 21.0
+    trv.current_temperature = 21.5
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(20.5)
+
+
+def test_a_lower_target_reaches_a_closed_valve(valve):
+    """A plan that lowers the target moves the command that is kept."""
+    valve.hvac_action = HVACAction.IDLE
+    valve.real_trvs[TRV].commanded_setpoint = 21.0
+    valve.heat_target_temperature = 16.0
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(18.0)
+
+
+def test_a_new_cycle_opens_whatever_the_closed_valve_was_sent(valve):
+    """Keeping a command is for closed valves only."""
+    valve.real_trvs[TRV].commanded_setpoint = 21.0
+    valve.hvac_action = HVACAction.HEATING
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(24.0)
+
+
+def test_a_closed_valve_keeps_its_offset_too(valve):
+    """The offset channel holds within the same degree."""
+    valve.hvac_action = HVACAction.IDLE
+    trv = valve.real_trvs[TRV]
+    trv.last_calibration = calculate_calibration_local(valve, TRV)
+    trv.current_temperature = 22.4
+    assert calculate_calibration_local(valve, TRV) == pytest.approx(
+        trv.last_calibration
+    )

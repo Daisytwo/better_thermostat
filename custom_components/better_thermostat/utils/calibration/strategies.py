@@ -105,6 +105,8 @@ class ChannelAdjustment:
     # Channel value at which the TRV sees its own setpoint reached. Past it in
     # the heating direction the valve opens, short of it the valve closes.
     valve_neutral: float
+    # Channel value the TRV was last sent, None when nothing was sent yet.
+    in_force: float | None
 
 
 # A mode's adjustment of one calibration channel, as ``ModeTraits`` describes.

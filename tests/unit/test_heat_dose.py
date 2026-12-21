@@ -280,6 +280,29 @@ def test_no_hot_water_teaches_nothing():
     assert not room.dose.observations
 
 
+@pytest.mark.parametrize(
+    ("missing", "minutes", "weight"), [(0.8, 6, 1.0), (0.6, 5, 0.833), (0.31, 3, 0.5)]
+)
+def test_a_short_cycle_counts_for_less(missing, minutes, weight):
+    """A room rarely more than a degree short still learns something."""
+    room = Room(21.0 - missing)
+    room.step(tolerance=0.3)
+    # The room is watched once a minute here, so an opening ends on a full one.
+    assert room.minutes_open() + 1 == minutes
+    room.coast(21.0)
+    assert [seen.weight for seen in room.dose.observations] == [weight]
+
+
+def test_an_opening_of_two_minutes_teaches_nothing():
+    """The radiator has barely filled when the target is reached that early."""
+    room = Room()
+    room.step()
+    room.step()
+    assert room.step(room_temperature=21.0) is False
+    room.coast(21.0)
+    assert not room.dose.observations
+
+
 def test_one_strange_cycle_moves_the_rate_by_a_bounded_step():
     """A rise far beyond the estimate is taken as 1.6 times the estimate."""
     room = Room()

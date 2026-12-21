@@ -67,7 +67,10 @@ _RESIDUAL_SHARE: Final = 0.6
 _RESIDUAL_TAU_S: Final = 900.0
 
 # Shorter openings and smaller rises drown in the resolution of the sensor.
-_MIN_LEARN_OPEN_S: Final = 360.0
+_MIN_LEARN_OPEN_S: Final = 180.0
+# From here on an opening counts in full. A shorter one counts in proportion:
+# a room that is rarely more than a degree short has nothing else to learn from.
+_FULL_LEARN_OPEN_S: Final = 360.0
 _MIN_LEARN_RISE_K: Final = 0.2
 
 # Airing cools the air and leaves the walls warm: the room climbs back to
@@ -359,8 +362,9 @@ class HeatDose:
         rate = rise / (cycle.open_seconds / 60)
         rate = min(cycle.rate * _MAX_STEP, max(cycle.rate / _MAX_STEP, rate))
         rate = min(MAX_RATE_K_PER_MIN, max(MIN_RATE_K_PER_MIN, rate))
+        weight = cycle.evidence * min(1.0, cycle.open_seconds / _FULL_LEARN_OPEN_S)
         self.observations.append(
-            Observation(cycle.minute_of_day, round(rate, 4), cycle.evidence)
+            Observation(cycle.minute_of_day, round(rate, 4), round(weight, 3))
         )
 
     def _recovering(self, now: float) -> bool:
