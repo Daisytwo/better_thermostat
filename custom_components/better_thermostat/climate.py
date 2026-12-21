@@ -142,6 +142,7 @@ from .utils.calibration.pid import PIDParams, resolve_unique_id
 from .utils.calibration.state_key import StateKey, format_bucket, round_to_bucket
 from .utils.clock import SystemClock
 from .utils.const import (
+    ATTR_HEAT_DOSE,
     ATTR_STATE_ACTIVE_OVERRIDES,
     ATTR_STATE_BATTERIES,
     ATTR_STATE_CALL_FOR_HEAT,
@@ -218,6 +219,7 @@ from .utils.entry_schema import (
     target_temperature_bound,
     target_temperature_step,
 )
+from .utils.heat_dosing import cancel_heat_dose_timer, heat_dose_attributes
 from .utils.helpers import (
     COOLER_SETPOINT_KEYS,
     SETPOINT_MATCH_TOLERANCE,
@@ -1038,6 +1040,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
     async def reset_heating_power(self) -> None:
         """Reset heating power to default value."""
         self._heating_tracker.reset_power()
+        self.state_mgr.state.heat_dose.observations.clear()
         self.schedule_save_state()
         self.async_write_ha_state()
 
@@ -1556,6 +1559,10 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
         self.attr_hvac_action: HVACAction | None = None
         self.old_attr_hvac_action: HVACAction | None = None
         self._hysteresis = ToleranceHysteresis()
+        # What the learned heating time decided in this control cycle; None
+        # leaves the decision to the tolerance band.
+        self.heat_decision: bool | None = None
+        self.heat_dose_timer: CALLBACK_TYPE | None = None
         # Thermal learning trackers (state machines for heating power / heat loss)
         # Must be initialised before property-based assignments below.
         self._heating_tracker = HeatingPowerTracker()
@@ -1857,6 +1864,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
 
         def on_remove() -> None:
             self.is_removed = True
+            cancel_heat_dose_timer(self)
             self.kernel_state = replace(
                 self.kernel_state, lifecycle=lifecycle_stop(self.kernel_state.lifecycle)
             )
@@ -3742,6 +3750,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
                 calibration_mode = configured_calibration_mode(advanced)
                 if calibration_mode is not None and calibration_mode in (
                     CalibrationMode.DEFAULT,
+                    CalibrationMode.HEAT_DOSE_CALIBRATION,
                     CalibrationMode.MPC_CALIBRATION,
                     CalibrationMode.MPC_V2_CALIBRATION,
                     CalibrationMode.TPI_CALIBRATION,
@@ -4693,6 +4702,9 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
         dev_specific.update(collect_balance_attrs(self))
         dev_specific.update(collect_pid_debug_attrs(self))
         dev_specific.update(collect_mpc_v2_debug_attrs(self))
+        heat_dose = heat_dose_attributes(self)
+        if heat_dose is not None:
+            dev_specific[ATTR_HEAT_DOSE] = heat_dose
         for name, deprecated_name in DEPRECATED_STATE_ATTRIBUTES.items():
             if name in dev_specific:
                 dev_specific[deprecated_name] = dev_specific[name]
@@ -4915,6 +4927,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
             window_open=self.contact_open,
             tolerance=self.tolerance,
             cool_previously_active=self._cooler_previously_active(),
+            heat_decision=self.heat_decision,
         )
 
     def _commit_hvac_action(self, result: HvacActionResult) -> None:

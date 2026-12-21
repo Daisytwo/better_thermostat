@@ -30,6 +30,7 @@ export const sidebar = [
       },
       { label: "All settings reference", link: "/configuration/" },
       { label: "Adaptive residual heat (MPC v2)", link: "/setup/adaptive-thermal/" },
+      { label: "Learned heating time", link: "/setup/heat-dose/" },
       { label: "Presets", link: "/setup/presets/" },
       { label: "Entities & attributes", link: "/setup/entities/" },
     ],

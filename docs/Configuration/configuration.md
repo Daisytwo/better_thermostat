@@ -132,6 +132,7 @@ Chooses one of the **8 control algorithms**—see **[Calibration types & algorit
 - **`PID Controller`** — Responsive P+I+D loop with Auto-Tune; great for sunny rooms/kitchens with `Direct Valve Based` and `0.1 °C` room sensors.
 - **`Aggressive`** — Adds an immediate `+2.5 °C` boost while heating for cold/drafty rooms (non-direct-valve).
 - **`External Sensor Offset Only`** — Pure 1:1 sensor correction with no tolerance band or extra controller math.
+- **`Learned Heating Time`** — Opens the valve for a learned time and closes it before the target, so the residual heat of the radiator lands on the target instead of above it. For TRVs that only know open and shut. See the [guide](/setup/heat-dose/).
 - **`MPC Predictive (Beta)`** — Earlier 30-min predictive beta (higher valve wear; prefer `TPI` or `MPC v2`).
 - **`No Calibration`** — Sends target temperatures unchanged and writes no offset while keeping window pause, Summer Mode, presets, and grouping.
 

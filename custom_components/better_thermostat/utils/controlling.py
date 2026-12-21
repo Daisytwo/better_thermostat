@@ -96,6 +96,7 @@ from custom_components.better_thermostat.utils.const import (
     CalibrationMode,
     CalibrationOutput,
 )
+from custom_components.better_thermostat.utils.heat_dosing import advance_heat_dose
 from custom_components.better_thermostat.utils.helpers import (
     COOLER_QUANTIZATION_TOLERANCE_K,
     COOLER_SETPOINT_KEYS,
@@ -1801,6 +1802,17 @@ async def control_queue(self: BetterThermostat) -> None:
                     self.ignore_states = True
                     self.control_cycle_started_monotonic = self.clock.monotonic()
                     pause_changes_before_learners = self.learning_pause_changes
+
+                    # Learned heating time decides before anything reads the
+                    # heating action. A failure leaves the tolerance band in
+                    # charge, so it must not end the cycle.
+                    try:
+                        advance_heat_dose(self)
+                    except Exception:
+                        _LOGGER.exception(
+                            "better_thermostat %s: ERROR advancing the heating cycle",
+                            self.device_name,
+                        )
 
                     # Calculate heating power once per cycle
                     try:

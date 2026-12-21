@@ -271,11 +271,14 @@ def test_every_dataclass_field_has_exactly_one_stored_key(
     """A field added to a persisted dataclass cannot go unwritten.
 
     The stored keys are the field names, with the legacy store names
-    substituted. Only opted-in controllers add an adaptive profile.
+    substituted. Only opted-in controllers add an adaptive profile, and only
+    a room that heats by learned heating time adds its cycle.
     """
     expected = {renamed.get(f.name, f.name) for f in fields(persisted)}
     assert set(renamed) <= {f.name for f in fields(persisted)}
-    optional = {"adaptive"} if stored is StoredMpcV2State else set()
+    optional = {StoredMpcV2State: {"adaptive"}, StoredRuntimeState: {"heat_dose"}}.get(
+        stored, set()
+    )
     assert stored.__required_keys__ == expected - optional
     assert stored.__optional_keys__ == optional
 

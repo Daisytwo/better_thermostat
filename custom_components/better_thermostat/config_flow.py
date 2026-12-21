@@ -192,6 +192,7 @@ TEMP_STEP_SELECTOR = selector.SelectSelector(
 _CALIBRATION_MODE_CHOICES: tuple[CalibrationMode, ...] = (
     CalibrationMode.HEATING_POWER_CALIBRATION,
     CalibrationMode.DEFAULT,
+    CalibrationMode.HEAT_DOSE_CALIBRATION,
     CalibrationMode.MPC_CALIBRATION,
     CalibrationMode.MPC_V2_CALIBRATION,
     CalibrationMode.AGGRESSIVE_CALIBRATION,

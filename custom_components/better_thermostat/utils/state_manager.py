@@ -56,6 +56,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
 from .calibration.adaptive_thermal import ATL
+from .calibration.heat_dose import HeatDose
 from .calibration.mpc import MpcState, TrvProfile
 from .calibration.mpc_v2 import (
     MpcV2Params,
@@ -224,6 +225,7 @@ class RuntimeState:
     tpi: dict[str, TpiState] = field(default_factory=dict)
     thermal: ThermalStats = field(default_factory=ThermalStats)
     filters: FilterState = field(default_factory=FilterState)
+    heat_dose: HeatDose = field(default_factory=HeatDose)
     # Learned preset temperatures are user input and live in the preset
     # number entities (RestoreEntity is correct for genuine UI state);
     # they are deliberately not duplicated here.
@@ -232,7 +234,7 @@ class RuntimeState:
 # The sections of the store: one per controller, keyed by state key, and the
 # two unkeyed sections of entity-held values.
 type StoreSection = Literal[
-    "mpc", "mpc_v2", "mpc_v2_reid", "pid", "tpi", "thermal", "filters"
+    "mpc", "mpc_v2", "mpc_v2_reid", "pid", "tpi", "thermal", "filters", "heat_dose"
 ]
 
 # Serialization helpers
@@ -429,7 +431,7 @@ def _serialize(state: RuntimeState) -> StoredRuntimeState:
     Every container is a fresh copy, so the live state can change while
     the Store still holds the payload.
     """
-    return {
+    stored: StoredRuntimeState = {
         "version": state.version,
         "mpc": {key: write_mpc_state(mpc) for key, mpc in state.mpc.items()},
         "mpc_v2": {key: write_mpc_v2_state(data) for key, data in state.mpc_v2.items()},
@@ -441,6 +443,10 @@ def _serialize(state: RuntimeState) -> StoredRuntimeState:
         "thermal": write_thermal(state.thermal),
         "filters": write_filters(state.filters),
     }
+    # Only a room that has used the mode carries the section.
+    if state.heat_dose.in_use:
+        stored["heat_dose"] = state.heat_dose.export()
+    return stored
 
 
 class _PoisonedStateError(ValueError):
@@ -1277,6 +1283,8 @@ def _deserialize(
             filters_raw, "filters", "room_temperature_ema_recorded_at"
         ),
     )
+
+    state.heat_dose = HeatDose.restore(_stored_section(raw, "heat_dose", poisoned))
 
     # A legacy "presets" section is ignored: preset temperatures are UI
     # state owned by the preset number entities.

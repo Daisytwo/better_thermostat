@@ -102,6 +102,9 @@ class ChannelAdjustment:
     # Reference the boost distance is measured from: 0.0 for the offset
     # channel, the TRV-internal temperature for the setpoint.
     boost_neutral: float
+    # Channel value at which the TRV sees its own setpoint reached. Past it in
+    # the heating direction the valve opens, short of it the valve closes.
+    valve_neutral: float
 
 
 # A mode's adjustment of one calibration channel, as ``ModeTraits`` describes.

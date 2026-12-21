@@ -142,6 +142,7 @@ ATTR_STATE_NEXT_VALVE_MAINTENANCE: Final = "next_valve_maintenance"
 ATTR_STATE_HEATING_BLOCKED_BY: Final = "heating_blocked_by"
 ATTR_STATE_ACTIVE_OVERRIDES: Final = "active_overrides"
 ATTR_HEATING_POWER_NORMALIZED: Final = "heating_power_normalized"
+ATTR_HEAT_DOSE: Final = "heat_dose"
 ATTR_PID_ERROR: Final = "pid_error_kelvin"
 ATTR_PID_MEASUREMENT_FILTERED: Final = "pid_measurement_filtered"
 ATTR_PID_MEASUREMENT_SLOPE: Final = "pid_measurement_slope_kelvin_per_min"
@@ -227,6 +228,7 @@ class CalibrationMode(StrEnum):
     MPC_V2_CALIBRATION = "mpc_v2_calibration"
     TPI_CALIBRATION = "tpi_calibration"
     PID_CALIBRATION = "pid_calibration"
+    HEAT_DOSE_CALIBRATION = "heat_dose_calibration"
 
 
 # The calibration mode a TRV runs in when its config carries none. Read by

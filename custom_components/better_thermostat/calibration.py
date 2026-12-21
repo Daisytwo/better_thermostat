@@ -1329,6 +1329,35 @@ def _heating_power_adjust(
     )
 
 
+# How far past its own reading a TRV is asked to heat while a heating cycle has
+# the valve open, and how far short of it while the cycle keeps the valve shut.
+# The lead is the same for every cycle, so a minute of opening is always worth
+# the same; the drop clears the hysteresis of a TRV that works in half degrees.
+_DOSE_OPEN_LEAD_K: Final = 2.0
+_DOSE_CLOSED_DROP_K: Final = 1.0
+
+
+def _heat_dose_adjust(
+    self: BetterThermostat,
+    entity_id: str,
+    value: float,
+    skip_post: bool,
+    ctx: ChannelAdjustment,
+) -> tuple[float, bool]:
+    """Make the valve follow the heating cycle and nothing else.
+
+    The offset between room and TRV alone would reopen the valve as soon as
+    the room is below the target, which it is while the residual heat is
+    still on its way.
+    """
+    demand = ctx.boost_sign * (value - ctx.valve_neutral)
+    if self.hvac_action == HVACAction.HEATING:
+        demand = max(demand, _DOSE_OPEN_LEAD_K)
+    else:
+        demand = min(demand, -_DOSE_CLOSED_DROP_K)
+    return ctx.valve_neutral + ctx.boost_sign * demand, skip_post
+
+
 # Any unknown mode runs the plain cascade: no controller, tolerance
 # band, post adjustments including the delay.
 _PASSIVE_TRAITS = ModeTraits()
@@ -1367,6 +1396,13 @@ MODE_TRAITS: Final[Mapping[CalibrationMode, ModeTraits]] = MappingProxyType(
             adjust=_heating_power_adjust
         ),
         CalibrationMode.NO_CALIBRATION: _PASSIVE_TRAITS,
+        # The heating cycle decides when the valve is open; tolerance and
+        # residual heat are accounted for there.
+        CalibrationMode.HEAT_DOSE_CALIBRATION: ModeTraits(
+            uses_tolerance_band=False,
+            skip_post_adjustments=True,
+            adjust=_heat_dose_adjust,
+        ),
     }
 )
 
@@ -1559,6 +1595,11 @@ def calculate_calibration_local(self: BetterThermostat, entity_id: str) -> float
                 legacy_fallback=_legacy_offset,
                 boost_sign=-1.0,
                 boost_neutral=0.0,
+                valve_neutral=(
+                    _current_trv_calibration
+                    + _cur_target_temperature
+                    - _cur_trv_temperature
+                ),
             ),
         )
 
@@ -1726,6 +1767,7 @@ def calculate_calibration_setpoint(
                     legacy_fallback=lambda _valve_position: _cur_target_temperature,
                     boost_sign=1.0,
                     boost_neutral=_cur_target_temperature,
+                    valve_neutral=_cur_target_temperature,
                 ),
             )
         return None
@@ -1815,6 +1857,7 @@ def calculate_calibration_setpoint(
                 legacy_fallback=_legacy_setpoint,
                 boost_sign=1.0,
                 boost_neutral=_cur_trv_temperature,
+                valve_neutral=_cur_trv_temperature,
             ),
         )
 

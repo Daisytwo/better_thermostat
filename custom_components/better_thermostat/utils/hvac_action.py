@@ -103,6 +103,7 @@ def compute_hvac_action(
     window_open: bool | None,
     tolerance: float,
     cool_previously_active: bool = False,
+    heat_decision: bool | None = None,
 ) -> HvacActionResult:
     """Compute the current HVAC action without mutating *hysteresis*.
 
@@ -110,7 +111,9 @@ def compute_hvac_action(
     -----
     - OFF mode → OFF regardless of temperatures.
     - Open window → IDLE (suppresses active heating/cooling).
-    - Heating uses a hysteresis band ``[target - tolerance, target]``.
+    - Heating uses a hysteresis band ``[target - tolerance, target]``, unless
+      ``heat_decision`` says whether to heat. A room that doses its heating by
+      time stops below the target and lets the residual heat do the rest.
     - Cooling when ``heat_cool``, the cooling hysteresis calls for it and the
       room is above the heating target. ``cool_previously_active`` carries the
       band's hold edge, which the caller seeds the way the cooler command does.
@@ -149,9 +152,11 @@ def compute_hvac_action(
     tolerance_hold = False
 
     if heating_allowed:
-        if should_heat_with_tolerance(
-            room_temperature, heat_target_temperature, tolerance, prev_action
-        ):
+        if heat_decision is None:
+            heat_decision = should_heat_with_tolerance(
+                room_temperature, heat_target_temperature, tolerance, prev_action
+            )
+        if heat_decision:
             action = HVACAction.HEATING
         else:
             tolerance_hold = True

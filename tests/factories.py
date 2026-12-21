@@ -281,6 +281,8 @@ _CONSTRUCTOR_DEFAULTED = (
     "last_user_change_monotonic",
     "learning_paused",
     "learning_held",
+    "heat_decision",
+    "heat_dose_timer",
     "learning_pause_changes",
     "_cooler_last_sent",
     "_saved_state",

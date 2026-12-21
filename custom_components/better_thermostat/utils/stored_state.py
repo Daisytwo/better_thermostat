@@ -140,5 +140,6 @@ StoredRuntimeState = TypedDict(  # noqa: UP013
         "tpi": dict[str, StoredTpiState],
         "thermal": StoredThermalStats,
         "filters": StoredFilterState,
+        "heat_dose": NotRequired[dict[str, object]],
     },
 )
