@@ -29,11 +29,13 @@ Viele Heizkörperthermostate kennen praktisch nur auf und zu. Der Heizkörper he
 
 ### Lüften und Sonderfälle
 
-- Nach dem Lüften erwärmen die Wände die Luft wieder. Eine Stunde lang zählt der Raum deshalb als höchstens 1 K kälter als vor dem Lüften. Ein Fensterkontakt oder ein Sturz um 0,7 K in zehn Minuten gilt als Lüften. Vorgänge mit so geschätztem Start zählen beim Lernen zu 30 %.
+- Nach dem Lüften erwärmen die Wände die Luft wieder. Eine Stunde lang zählt der Raum deshalb nur so viel kälter als vor dem Lüften, wie er es nach der Erholung noch ist. Diesen Wert lernt jeder Raum selbst, getrennt nach Tageszeit, aus jeder Lüftung mit Fensterkontakt. Wurde danach geheizt, zieht er ab, was der Heizkörper gebracht hat, und die Lüftung zählt halb. Bis dahin gilt 1 K.
+- Ein Fensterkontakt oder ein Sturz um 0,7 K in zehn Minuten gilt als Lüften. Ohne Kontakt wird daraus nichts gelernt, denn das Ende einer Dusche sieht genauso aus. Nach mehr als 30 Minuten Lüften gilt mindestens 1 K.
+- Heizvorgänge mit so geschätztem Start zählen beim Lernen zu 30 %.
 - Bei offenem Fenster, ohne Heizbedarf oder im Modus „Aus“ bleibt das Ventil zu, und der laufende Vorgang lehrt nichts.
 - **Boost** heizt ohne Pause. Der Modus zählt die Zeit mit, damit danach nicht zu früh nachgeheizt wird, lernt aber nichts daraus.
 - Ohne Raumsensor regelt das Toleranzband wie in den anderen Modi.
-- **Lernen pausieren** und **Geräte freigeben** halten das Gelernte fest. **Heizleistung zurücksetzen** löscht auch die gelernten Heizraten.
+- **Lernen pausieren** und **Geräte freigeben** halten das Gelernte fest. **Heizleistung zurücksetzen** löscht auch die gelernten Heizraten und Lüftungen.
 - Ein Neustart setzt den laufenden Vorgang fort. Die Zeit, in der Home Assistant aus war, zählt mit.
 - Der Überhitzungsschutz greift in diesem Modus nicht, er wird nicht gebraucht.
 
@@ -44,6 +46,8 @@ Viele Heizkörperthermostate kennen praktisch nur auf und zu. Der Heizkörper he
 | `phase` | `idle` wartet, `heating` Ventil offen, `coasting` Restwärme kommt an, `bypassed` ein anderer Regler hat übernommen |
 | `learned_cycles` | Anzahl gelernter Vorgänge, höchstens 24 |
 | `rise_kelvin_per_minute` | Anstieg pro Minute offenem Ventil, der für diese Tageszeit gilt |
+| `learned_airings` | Anzahl gelernter Lüftungen, höchstens 24 |
+| `airing_loss_kelvin` | wie viel dem Raum eine Stunde nach dem Lüften zu dieser Tageszeit fehlt |
 | `start_temperature` | Temperatur, von der der laufende Vorgang aus zählt |
 | `planned_minutes` | geplante Heizdauer, nach dem Schließen die tatsächliche |
 
@@ -51,4 +55,4 @@ Viele Heizkörperthermostate kennen praktisch nur auf und zu. Der Heizkörper he
 
 **Learned Heating Time** opens the valve for the minutes the missing degrees need, closes it while the room is still below the target and waits until the rise ends. It learns the whole rise, residual heat included, per minute of open valve and per time of day. It suits TRVs that behave as open or shut. Select **Target Temperature Based** or **Offset Based** and the calibration mode **Learned Heating Time**, and switch off automations that close the heating early in that room.
 
-A cycle starts when the room is more than the tolerance, at least 0.3 K, below the target. It heats for 2 to 30 minutes, then keeps the valve shut for 20 to 60 minutes until the room stops rising. A target raised within 20 minutes extends the same cycle; later a new cycle counts in the heat still on its way. After airing, detected by a contact or by a fall of 0.7 K within ten minutes, the room counts as at most 1 K below its earlier temperature for an hour, and such cycles count 30 % when learning. Cycles from 3 minutes on are learned from, those under 6 minutes for proportionally less. While the valve is shut its command stays as it is until the new one differs by 1 K, which saves radio traffic and battery. Boost heats without a break and teaches nothing. Without a room sensor the tolerance band takes over. Learning pauses, released devices and the heating power reset behave as in the other modes. The `heat_dose` attribute shows the phase, the learned rate and the running plan.
+A cycle starts when the room is more than the tolerance, at least 0.3 K, below the target. It heats for 2 to 30 minutes, then keeps the valve shut for 20 to 60 minutes until the room stops rising. A target raised within 20 minutes extends the same cycle; later a new cycle counts in the heat still on its way. After airing, detected by a contact or by a fall of 0.7 K within ten minutes, the room counts for an hour as only as much below its earlier temperature as it still is once the walls have warmed the air. Each room learns that amount by time of day from every airing a contact saw. Where one heating cycle followed, what the radiator brought is taken off and the airing counts half. Until then it is 1 K. Cycles started in that hour count 30 % when learning. Cycles from 3 minutes on are learned from, those under 6 minutes for proportionally less. While the valve is shut its command stays as it is until the new one differs by 1 K, which saves radio traffic and battery. Boost heats without a break and teaches nothing. Without a room sensor the tolerance band takes over. Learning pauses, released devices and the heating power reset behave as in the other modes. The `heat_dose` attribute shows the phase, the learned rate and the running plan.

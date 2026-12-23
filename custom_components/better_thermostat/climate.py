@@ -1040,7 +1040,7 @@ class BetterThermostat(ClimateEntity, RestoresLastAvailableState):
     async def reset_heating_power(self) -> None:
         """Reset heating power to default value."""
         self._heating_tracker.reset_power()
-        self.state_mgr.state.heat_dose.observations.clear()
+        self.state_mgr.state.heat_dose.forget()
         self.schedule_save_state()
         self.async_write_ha_state()
 

@@ -11,6 +11,9 @@ stopped rising. The whole rise, residual heat included, divided by the minutes
 the valve was open is what one minute is worth in this room. That rate is
 learned per time of day, because it differs between morning and evening.
 
+Airing is learned apart from that. The radiator does the same afterwards; what
+differs from room to room is how much of the warmth comes back by itself.
+
 Pure state and arithmetic. The caller passes the time in; nothing here reads a
 clock or Home Assistant.
 """
@@ -18,7 +21,7 @@ clock or Home Assistant.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from math import exp, isfinite
@@ -73,10 +76,18 @@ _MIN_LEARN_OPEN_S: Final = 180.0
 _FULL_LEARN_OPEN_S: Final = 360.0
 _MIN_LEARN_RISE_K: Final = 0.2
 
-# Airing cools the air and leaves the walls warm: the room climbs back to
-# about this far below where it was within the hour, without any heating.
+# Airing cools the air and leaves the walls warm: within the hour the room
+# climbs back to a little below where it was, without any heating. How far
+# below is learned per room; this much is assumed before.
 AIRING_LOSS_K: Final = 1.0
+MAX_AIRING_LOSS_K: Final = 2.0
 _AIRING_RECOVERY_S: Final = 3600.0
+# An airing longer than this cools the walls too. It teaches nothing about the
+# short ones, and costs the room at least what is assumed.
+_LONG_AIRING_S: Final = 1800.0
+_MAX_AIRINGS: Final = 24
+# What an airing counts whose loss had to be told apart from a heating cycle.
+_HEATED_AIRING: Final = 0.5
 # A fall like this without a window contact is airing as well.
 _RAPID_DROP_K: Final = 0.7
 _RAPID_DROP_WINDOW_S: Final = 600.0
@@ -117,6 +128,37 @@ class Observation:
     weight: float = 1.0
 
 
+@dataclass(frozen=True)
+class AiringLoss:
+    """What one airing cost the room in the end, and when in the day it was."""
+
+    minute_of_day: int
+    loss: float
+    weight: float = 1.0
+
+
+@dataclass
+class Airing:
+    """The latest airing, until the room has recovered from it.
+
+    ``contact`` says a window contact saw it; a fall in temperature alone can
+    as well be a shower that ended. ``teaches`` is lost as soon as anything
+    warmed the room that cannot be accounted for.
+    """
+
+    minute_of_day: int
+    before: float
+    began: float
+    ended: float
+    contact: bool = False
+    teaches: bool = True
+
+    @property
+    def long(self) -> bool:
+        """Return whether the walls have cooled as well."""
+        return self.ended - self.began > _LONG_AIRING_S
+
+
 @dataclass
 class DoseCycle:
     """One opening of the valve and the rise that follows it.
@@ -136,6 +178,9 @@ class DoseCycle:
     closed_at: float | None = None
     open_seconds: float = 0.0
     evidence: float = 1.0
+    # The first cycle after an airing: what the radiator did not bring, the
+    # walls did.
+    aired: bool = False
 
     def open_for(self, now: float) -> float:
         """Return how many seconds the valve has been open in this cycle."""
@@ -178,6 +223,27 @@ def _hours_apart(minute: int, other: int) -> float:
     return min(distance, 1440 - distance) / 60
 
 
+def _estimate(
+    default: float, minute: int, seen: Iterable[tuple[int, float, float]]
+) -> float:
+    """Average what was seen around a time of day, the default counted in.
+
+    ``seen`` holds the minute of the day, the value and its weight, newest
+    first.
+    """
+    weight = _DEFAULT_WEIGHT
+    total = _DEFAULT_WEIGHT * default
+    age = 0.0
+    for seen_minute, value, evidence in seen:
+        distance = _hours_apart(minute, seen_minute)
+        nearness = exp(-((distance / _TIME_OF_DAY_WIDTH_H) ** 2))
+        share = evidence * nearness * _AGE_DECAY**age
+        weight += share
+        total += share * value
+        age += nearness
+    return total / weight
+
+
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -186,22 +252,28 @@ def _number(value: object) -> float | None:
 
 @dataclass
 class HeatDose:
-    """The heating cycle of one room and what the finished ones taught."""
+    """The heating cycle of one room and what earlier ones and airings taught."""
 
     observations: deque[Observation] = field(
         default_factory=lambda: deque(maxlen=_MAX_OBSERVATIONS)
     )
     cycle: DoseCycle | None = None
     last_step: float | None = None
-    # The room before it was aired, and when the airing ended.
-    airing_from: float | None = None
-    airing_ended: float | None = None
+    airings: deque[AiringLoss] = field(
+        default_factory=lambda: deque(maxlen=_MAX_AIRINGS)
+    )
+    airing: Airing | None = None
     _readings: deque[tuple[float, float]] = field(default_factory=deque)
 
     @property
     def in_use(self) -> bool:
         """Return whether a heating cycle was ever asked for in this room."""
         return self.last_step is not None
+
+    @property
+    def learned(self) -> tuple[tuple[Observation, ...], tuple[AiringLoss, ...]]:
+        """Return everything learned so far, to notice when it changes."""
+        return tuple(self.observations), tuple(self.airings)
 
     @property
     def phase(self) -> DosePhase:
@@ -214,17 +286,24 @@ class HeatDose:
 
     def rate_at(self, minute_of_day: int) -> float:
         """Return the learned rise per open minute around a time of day."""
-        weight = _DEFAULT_WEIGHT
-        total = _DEFAULT_WEIGHT * DEFAULT_RATE_K_PER_MIN
-        age = 0.0
-        for seen in reversed(self.observations):
-            distance = _hours_apart(minute_of_day, seen.minute_of_day)
-            nearness = exp(-((distance / _TIME_OF_DAY_WIDTH_H) ** 2))
-            share = seen.weight * nearness * _AGE_DECAY**age
-            weight += share
-            total += share * seen.rate
-            age += nearness
-        return total / weight
+        return _estimate(
+            DEFAULT_RATE_K_PER_MIN,
+            minute_of_day,
+            ((o.minute_of_day, o.rate, o.weight) for o in reversed(self.observations)),
+        )
+
+    def airing_loss_at(self, minute_of_day: int) -> float:
+        """Return how far below its earlier temperature an aired room settles."""
+        return _estimate(
+            AIRING_LOSS_K,
+            minute_of_day,
+            ((a.minute_of_day, a.loss, a.weight) for a in reversed(self.airings)),
+        )
+
+    def forget(self) -> None:
+        """Drop everything learned; a running cycle goes on."""
+        self.observations.clear()
+        self.airings.clear()
 
     def seconds_until_close(self, now: float, target: float) -> float | None:
         """Return when the open valve is due to close, None when it is shut."""
@@ -243,6 +322,8 @@ class HeatDose:
         """
         self.last_step = now
         self._readings.clear()
+        if self.airing is not None:
+            self.airing.teaches = False
         cycle = self.cycle
         if cycle is not None:
             cycle.evidence = 0.0
@@ -265,6 +346,7 @@ class HeatDose:
         now, temperature = inp.now, inp.room_temperature
         self._check_gap(now)
         self._track_airing(inp)
+        self._learn_airing(inp)
         cycle = self.cycle
         if inp.learning_paused and cycle is not None:
             cycle.evidence = 0.0
@@ -309,6 +391,8 @@ class HeatDose:
                 return False
             # What it reached so far is not its whole rise, and taking it as
             # one would make the next cycles too long.
+            if self.airing is not None:
+                self.airing.teaches = False
             return self._start(inp, initial, evidence=_ESTIMATED_START)
         self._learn(cycle)
         self.cycle = None
@@ -328,10 +412,11 @@ class HeatDose:
 
     def _start(self, inp: DoseInput, initial: float, *, evidence: float = 1.0) -> bool:
         """Open the valve when the room is far enough below the target."""
-        if self._recovering(inp.now):
-            evidence = _ESTIMATED_START
         if not self._short(inp, initial):
             return False
+        aired = self._recovering(inp.now)
+        if aired:
+            evidence = _ESTIMATED_START
         self.cycle = DoseCycle(
             minute_of_day=inp.minute_of_day,
             initial=initial,
@@ -340,6 +425,7 @@ class HeatDose:
             peak_at=inp.now,
             opened_at=inp.now,
             evidence=0.0 if inp.learning_paused else evidence,
+            aired=aired,
         )
         return True
 
@@ -350,6 +436,11 @@ class HeatDose:
 
     def _learn(self, cycle: DoseCycle) -> None:
         """Take what the finished cycle was worth per open minute."""
+        if cycle.aired and self.airing is not None:
+            unheated = cycle.peak - cycle.delivered()
+            self._note_airing(
+                self.airing, self.airing.before - unheated, _HEATED_AIRING
+            )
         rise = cycle.peak - cycle.initial
         if (
             not cycle.evidence
@@ -368,16 +459,39 @@ class HeatDose:
         )
 
     def _recovering(self, now: float) -> bool:
-        return (
-            self.airing_ended is not None
-            and now - self.airing_ended < _AIRING_RECOVERY_S
-        )
+        return self.airing is not None and now - self.airing.ended < _AIRING_RECOVERY_S
 
     def _settled(self, inp: DoseInput) -> float:
         """Return the temperature the room has once the air has recovered."""
-        if self.airing_from is None or not self._recovering(inp.now):
+        airing = self.airing
+        if airing is None or not self._recovering(inp.now):
             return inp.room_temperature
-        return max(inp.room_temperature, self.airing_from - AIRING_LOSS_K)
+        loss = self.airing_loss_at(airing.minute_of_day)
+        if airing.long:
+            loss = max(loss, AIRING_LOSS_K)
+        return max(inp.room_temperature, airing.before - loss)
+
+    def _learn_airing(self, inp: DoseInput) -> None:
+        """Take what the airing cost once the room has recovered from it."""
+        airing, cycle = self.airing, self.cycle
+        if airing is None:
+            return
+        if inp.learning_paused or (
+            cycle is not None and not (cycle.aired and cycle.evidence)
+        ):
+            airing.teaches = False
+        if self._recovering(inp.now) or (cycle is not None and airing.teaches):
+            # A cycle that began in the meantime tells at its end.
+            return
+        self._note_airing(airing, airing.before - inp.room_temperature, 1.0)
+        self.airing = None
+
+    def _note_airing(self, airing: Airing, loss: float, weight: float) -> None:
+        """Keep what an airing cost, once and only if it can be told."""
+        if airing.teaches and airing.contact and not airing.long:
+            loss = round(min(MAX_AIRING_LOSS_K, max(0.0, loss)), 2)
+            self.airings.append(AiringLoss(airing.minute_of_day, loss, weight))
+        airing.teaches = False
 
     def _track_airing(self, inp: DoseInput) -> None:
         now, temperature = inp.now, inp.room_temperature
@@ -392,14 +506,16 @@ class HeatDose:
         dropped = before - temperature >= _RAPID_DROP_K
         if not inp.window_open and not dropped:
             return
-        if self.airing_from is None or not self._recovering(now):
-            self.airing_from = before
-        self.airing_ended = now
+        if self.airing is None or not self._recovering(now):
+            self.airing = Airing(inp.minute_of_day, before, began=now, ended=now)
+        self.airing.ended = now
+        self.airing.contact |= inp.window_open
         # A drop counts once: the next one is measured from here.
         readings.clear()
         readings.append((now, temperature))
         if self.cycle is not None:
             self.cycle.evidence = 0.0
+            self.airing.teaches = False
 
     def _check_gap(self, now: float) -> None:
         """Give up on evidence nobody was there to watch."""
@@ -410,8 +526,12 @@ class HeatDose:
         self._readings.clear()
         if gap < 0 or gap > _STALE_AFTER_S:
             self.cycle = None
-        elif self.cycle is not None:
+            self.airing = None
+            return
+        if self.cycle is not None:
             self.cycle.evidence = 0.0
+        if self.airing is not None:
+            self.airing.teaches = False
 
     def diagnostics(self, minute_of_day: int, target: float) -> dict[str, object]:
         """Describe the running cycle and the learned rate."""
@@ -421,6 +541,8 @@ class HeatDose:
             "phase": str(self.phase),
             "learned_cycles": len(self.observations),
             "rise_kelvin_per_minute": round(rate, 3),
+            "learned_airings": len(self.airings),
+            "airing_loss_kelvin": round(self.airing_loss_at(minute_of_day), 2),
         }
         if cycle is not None:
             result["start_temperature"] = round(cycle.initial, 2)
@@ -444,8 +566,10 @@ class HeatDose:
             ],
             "cycle": None if self.cycle is None else asdict(self.cycle),
             "last_step": self.last_step,
-            "airing_from": self.airing_from,
-            "airing_ended": self.airing_ended,
+            "airings": [
+                [seen.minute_of_day, seen.loss, seen.weight] for seen in self.airings
+            ],
+            "airing": None if self.airing is None else asdict(self.airing),
         }
 
     @classmethod
@@ -469,12 +593,50 @@ class HeatDose:
             ):
                 dose.observations.append(Observation(int(minute), rate, weight))
         dose.last_step = _number(raw.get("last_step"))
-        dose.airing_from = _number(raw.get("airing_from"))
-        dose.airing_ended = _number(raw.get("airing_ended"))
+        stored = raw.get("airings")
+        for entry in stored if isinstance(stored, list) else []:
+            if not isinstance(entry, list) or len(entry) != 3:
+                continue
+            minute, loss, weight = (_number(value) for value in entry)
+            if (
+                minute is not None
+                and loss is not None
+                and weight is not None
+                and 0 < weight <= 1
+                and 0 <= minute < 1440
+                and 0 <= loss <= MAX_AIRING_LOSS_K
+            ):
+                dose.airings.append(AiringLoss(int(minute), loss, weight))
         if dose.last_step is not None:
-            # Without the time it was last seen a cycle cannot be continued.
+            # Without the time it was last seen nothing running can go on.
             dose.cycle = _restore_cycle(raw.get("cycle"))
+            dose.airing = _restore_airing(raw.get("airing"))
         return dose
+
+
+def _restore_airing(raw: object) -> Airing | None:
+    """Rebuild the latest airing, or None when any part of it is unusable."""
+    if not isinstance(raw, Mapping):
+        return None
+    minute, before = _number(raw.get("minute_of_day")), _number(raw.get("before"))
+    began, ended = _number(raw.get("began")), _number(raw.get("ended"))
+    if (
+        minute is None
+        or before is None
+        or began is None
+        or ended is None
+        or not 0 <= minute < 1440
+        or began > ended
+    ):
+        return None
+    return Airing(
+        minute_of_day=int(minute),
+        before=before,
+        began=began,
+        ended=ended,
+        contact=raw.get("contact") is True,
+        teaches=raw.get("teaches") is True,
+    )
 
 
 def _restore_cycle(raw: object) -> DoseCycle | None:
@@ -512,4 +674,5 @@ def _restore_cycle(raw: object) -> DoseCycle | None:
         closed_at=closed_at,
         open_seconds=open_seconds,
         evidence=evidence,
+        aired=raw.get("aired") is True,
     )

@@ -59,7 +59,7 @@ def advance_heat_dose(self: BetterThermostat) -> None:
     dose = self.state_mgr.state.heat_dose
     wall = self.clock.now()
     now = wall.timestamp()
-    phase_before, learned_before = dose.phase, list(dose.observations)
+    phase_before, learned_before = dose.phase, dose.learned
 
     temperature: float | None = self.room_temperature
     if (
@@ -96,7 +96,7 @@ def advance_heat_dose(self: BetterThermostat) -> None:
         )
         _arm_timer(self, dose.seconds_until_close(now, target))
 
-    if dose.phase != phase_before or list(dose.observations) != learned_before:
+    if dose.phase != phase_before or dose.learned != learned_before:
         _LOGGER.debug(
             "better_thermostat %s: heating cycle %s -> %s: %s",
             self.device_name,

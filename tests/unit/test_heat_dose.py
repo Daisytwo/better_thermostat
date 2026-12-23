@@ -9,6 +9,7 @@ from custom_components.better_thermostat.utils.calibration.heat_dose import (
     AIRING_LOSS_K,
     DEFAULT_RATE_K_PER_MIN,
     MAX_OPEN_S,
+    AiringLoss,
     DoseCycle,
     DoseInput,
     DosePhase,
@@ -219,7 +220,8 @@ def test_a_rapid_drop_counts_as_airing_without_a_contact():
     room.step(target_temperature=19.0)
     assert room.step(room_temperature=18.2) is False
     assert room.step(room_temperature=17.0) is False
-    assert room.dose.airing_from == 19.6
+    assert room.dose.airing is not None
+    assert room.dose.airing.before == 19.6
     room = Room(19.6)
     room.step(target_temperature=19.0)
     opened = [
@@ -228,7 +230,210 @@ def test_a_rapid_drop_counts_as_airing_without_a_contact():
         for _ in range(8)
     ]
     assert any(opened), "a slow fall is a room that needs heat"
-    assert room.dose.airing_from is None
+    assert room.dose.airing is None
+
+
+def _air(room: Room, *, minutes: int = 6, low: float = 16.0) -> None:
+    """Open the window for a while and close it again."""
+    for _ in range(minutes):
+        room.step(window_open=True, room_temperature=low)
+    room.step(window_open=False)
+
+
+def _recover(room: Room, temperature: float, minutes: int = 60) -> None:
+    """Let the walls warm the air for the hour a room gets."""
+    for minute in range(minutes):
+        room.step(
+            room_temperature=temperature if minute >= 30 else min(18.0, temperature)
+        )
+
+
+def test_a_room_learns_how_much_airing_costs():
+    """The next airing counts from what the last one really cost."""
+    room = Room(20.0)
+    room.step(target_temperature=17.0)
+    _air(room)
+    _recover(room, 19.7)
+    assert list(room.dose.airings) == [AiringLoss(MORNING, 0.3)]
+    learned = room.dose.airing_loss_at(MORNING)
+    assert 0.3 < learned < AIRING_LOSS_K
+    room.step(room_temperature=20.0)
+    _air(room)
+    room.step(target_temperature=21.0)
+    assert _cycle(room).initial == pytest.approx(20.0 - learned)
+
+
+def test_airings_are_learned_by_time_of_day():
+    """After the morning heating the air cools further than in the evening."""
+    dose = HeatDose()
+    dose.airings.extend([AiringLoss(MORNING, 1.4), AiringLoss(EVENING, 0.2)] * 3)
+    assert dose.airing_loss_at(MORNING) > 1.2
+    assert dose.airing_loss_at(EVENING) < 0.4
+
+
+def test_a_room_warmer_than_before_lost_nothing():
+    """Sun on the window is no negative loss, and a storm has a limit."""
+    for after, loss in ((20.8, 0.0), (17.0, 2.0)):
+        room = Room(20.0)
+        room.step(target_temperature=15.0)
+        _air(room)
+        _recover(room, after)
+        assert [seen.loss for seen in room.dose.airings] == [loss]
+
+
+def test_an_airing_that_was_not_left_alone_teaches_nothing():
+    """A pause, a gap or another controller in the hour after it hide its cost."""
+    paused = Room(20.0)
+    paused.step(target_temperature=17.0)
+    _air(paused)
+    paused.step(learning_paused=True)
+    paused.step(learning_paused=False)
+    unwatched = Room(20.0)
+    unwatched.step(target_temperature=17.0)
+    _air(unwatched)
+    unwatched.inp = replace(unwatched.inp, now=unwatched.inp.now + 1200)
+    boosted = Room(20.0)
+    boosted.step(target_temperature=17.0)
+    _air(boosted)
+    boosted.dose.bypass(boosted.inp.now + 60, MORNING, 18.0, heating=False)
+    for room in (paused, unwatched, boosted):
+        _recover(room, 19.7, minutes=90)
+        assert room.dose.airing is None
+        assert not room.dose.airings
+
+
+def test_a_room_that_heats_after_airing_learns_from_that_as_well():
+    """What the radiator did not bring came from the walls."""
+    room = Room(20.0)
+    room.step(target_temperature=17.0)
+    _air(room)
+    room.step(target_temperature=21.0)
+    room.minutes_open()
+    delivered = _cycle(room).delivered()
+    for minute in range(90):
+        room.step(room_temperature=21.0 if minute >= 15 else 20.0)
+    (seen,) = room.dose.airings
+    assert seen.loss == pytest.approx(20.0 - (21.0 - delivered), abs=0.01)
+    assert seen.weight == 0.5
+    assert room.dose.airing is None
+
+
+def test_two_cycles_after_one_airing_teach_nothing_about_it():
+    """Heat of the first is still on its way when the second begins."""
+    room = Room(20.0)
+    room.step(target_temperature=17.0)
+    _air(room)
+    room.step(target_temperature=20.0)
+    room.minutes_open()
+    for _ in range(25):
+        room.step(room_temperature=19.0)
+    room.step(target_temperature=23.0)
+    room.minutes_open()
+    _recover(room, 22.0, minutes=90)
+    assert not room.dose.airings
+
+
+def test_an_airing_during_a_cycle_teaches_nothing():
+    """The radiator was hot already, and nobody knows how much of it stayed."""
+    room = Room()
+    room.step()
+    room.step()
+    _air(room)
+    room.minutes_open()
+    _recover(room, 21.0, minutes=90)
+    assert not room.dose.airings
+
+
+def test_a_cycle_cut_short_after_an_airing_teaches_nothing():
+    """Switched off half way, neither the heating nor the airing can be told."""
+    room = Room(20.0)
+    room.step(target_temperature=17.0)
+    _air(room)
+    room.step(target_temperature=21.0)
+    room.step(heating_allowed=False)
+    _recover(room, 19.7, minutes=90)
+    assert room.dose.airing is None
+    assert not room.dose.airings
+
+
+def test_a_fall_without_a_contact_is_not_learned_from():
+    """The end of a shower looks the same and says nothing about airing."""
+    room = Room(24.0)
+    room.step(target_temperature=17.0)
+    room.step(room_temperature=22.0)
+    _recover(room, 21.5, minutes=65)
+    assert room.dose.airing is None
+    assert not room.dose.airings
+
+
+def test_a_long_airing_costs_at_least_what_is_assumed():
+    """The walls have cooled as well, whatever short airings have taught."""
+    room = Room(20.0)
+    room.dose.airings.extend([AiringLoss(MORNING, 0.0)] * 6)
+    room.step(target_temperature=17.0)
+    _air(room, minutes=40)
+    room.step(target_temperature=21.0)
+    assert _cycle(room).initial == pytest.approx(20.0 - AIRING_LOSS_K)
+    room.step(target_temperature=17.0)
+    _recover(room, 19.0, minutes=90)
+    assert len(room.dose.airings) == 6
+
+
+def test_forgetting_drops_what_was_learned_and_goes_on():
+    """A reset in the middle of a cycle does not leave the valve open."""
+    room = Room()
+    room.dose.observations.append(Observation(MORNING, 0.12))
+    room.dose.airings.append(AiringLoss(MORNING, 0.2))
+    room.step()
+    room.dose.forget()
+    assert room.dose.learned == ((), ())
+    assert room.dose.phase is DosePhase.HEATING
+
+
+def test_an_airing_survives_a_restart():
+    """The hour goes on, and so does what was learned."""
+    room = Room(20.0)
+    room.dose.airings.append(AiringLoss(EVENING, 0.4))
+    room.step(target_temperature=17.0)
+    _air(room)
+    stored = json.loads(json.dumps(room.dose.export()))
+    assert HeatDose.restore(stored).export() == stored
+    room.dose = HeatDose.restore(stored)
+    _recover(room, 19.7)
+    assert list(room.dose.airings) == [
+        AiringLoss(EVENING, 0.4),
+        AiringLoss(MORNING, 0.3),
+    ]
+
+
+@pytest.mark.parametrize(
+    "airing",
+    [
+        None,
+        {"before": 20.0},
+        {"minute_of_day": 360, "before": 20.0, "began": 9.0, "ended": 2.0},
+        {"minute_of_day": 1500, "before": 20.0, "began": 1.0, "ended": 2.0},
+    ],
+)
+def test_a_damaged_airing_is_dropped(airing):
+    """Unusable parts go, the rest of the store stays."""
+    dose = HeatDose.restore(
+        {
+            "last_step": 5.0,
+            "airing": airing,
+            "airings": [
+                [360, 0.4, 0.5],
+                [360, 0.4],
+                "x",
+                [360, 5.0, 1.0],
+                [1500, 0.4, 1.0],
+                [360, None, 1.0],
+                [360, 0.4, 0],
+            ],
+        }
+    )
+    assert dose.airing is None
+    assert list(dose.airings) == [AiringLoss(360, 0.4, 0.5)]
 
 
 def test_opening_the_window_ends_heating_and_spoils_the_measurement():
@@ -466,6 +671,8 @@ def test_diagnostics_describe_the_cycle():
         "phase": "idle",
         "learned_cycles": 0,
         "rise_kelvin_per_minute": DEFAULT_RATE_K_PER_MIN,
+        "learned_airings": 0,
+        "airing_loss_kelvin": AIRING_LOSS_K,
     }
     room.step()
     shown = room.dose.diagnostics(MORNING, 21.0)
@@ -497,3 +704,30 @@ def test_a_gap_without_a_cycle_only_forgets_the_readings():
     assert room.step() is False
     assert room.dose.cycle is None
     assert HeatDose.restore({"last_step": 1.0, "cycle": [1, 2]}).cycle is None
+
+
+def test_a_store_without_airings_keeps_the_learned_rates():
+    """The first version stored the airing flat and had nothing learned of it."""
+    dose = HeatDose.restore(
+        {
+            "observations": [[330, 0.14, 1.0], [1110, 0.12, 1.0]],
+            "cycle": {
+                "minute_of_day": 1110,
+                "initial": 19.0,
+                "rate": 0.14,
+                "peak": 19.0,
+                "peak_at": 50.0,
+                "opened_at": 50.0,
+                "closed_at": None,
+                "open_seconds": 0.0,
+                "evidence": 1.0,
+            },
+            "last_step": 100.0,
+            "airing_from": 20.0,
+            "airing_ended": 40.0,
+        }
+    )
+    assert [seen.rate for seen in dose.observations] == [0.14, 0.12]
+    assert dose.phase is DosePhase.HEATING
+    assert dose.airing is None
+    assert dose.airing_loss_at(MORNING) == AIRING_LOSS_K
