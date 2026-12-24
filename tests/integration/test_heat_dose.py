@@ -76,8 +76,8 @@ def _stored(hass_storage, entry) -> dict[str, object]:
     return stored
 
 
-def _setpoint_below_reading(trv) -> bool:
-    return _number(trv.target_temperature) < _number(trv.current_temperature)
+def _setpoint_at_minimum(trv) -> bool:
+    return _number(trv.target_temperature) == _number(trv.min_temp)
 
 
 async def _heating_to(hass, target: float):
@@ -115,13 +115,13 @@ async def test_the_valve_closes_on_time_below_the_target(hass, hass_storage):
     await _let_minutes_pass(hass, bt, 2)
     assert _dose(hass)["phase"] == "coasting"
     assert bt.hvac_action == HVACAction.IDLE
-    assert _setpoint_below_reading(trv)
+    assert _setpoint_at_minimum(trv)
 
     # A degree short and the valve stays shut: the radiator is still hot.
     set_room_sensor(hass, 20.0)
     await _let_minutes_pass(hass, bt, 10)
     assert bt.hvac_action == HVACAction.IDLE
-    assert _setpoint_below_reading(trv)
+    assert _setpoint_at_minimum(trv)
 
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
     await _settle(hass)
@@ -177,4 +177,4 @@ async def test_boost_heats_without_a_break(hass):
     await _let_minutes_pass(hass, bt, 20)
     assert bt.hvac_action == HVACAction.HEATING
     assert _dose(hass)["phase"] == "heating"
-    assert not _setpoint_below_reading(trv)
+    assert not _setpoint_at_minimum(trv)

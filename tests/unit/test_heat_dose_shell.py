@@ -205,57 +205,50 @@ def valve():
 
 @pytest.mark.parametrize(
     ("action", "setpoint", "calibration_offset"),
-    [(HVACAction.HEATING, 24.0, -1.0), (HVACAction.IDLE, 21.0, 2.0)],
+    [(HVACAction.HEATING, 24.0, -1.0), (HVACAction.IDLE, 5.0, 2.0)],
 )
 def test_the_valve_is_open_or_shut_and_nothing_between(
     valve, action, setpoint, calibration_offset
 ):
-    """Heating asks two degrees past the TRV's reading, idle one short of it.
+    """Heating asks two degrees past the TRV's reading, idle the lowest setpoint.
 
-    The offset channel says the same in its terms: with an offset of -1 the
-    TRV reads 19 against its setpoint of 21, with +2 it reads 22.
+    The offset channel opens the same way: with an offset of -1 the TRV reads
+    19 against its setpoint of 21. It closes a degree short, reading 22.
     """
     valve.hvac_action = action
     assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(setpoint)
     assert calculate_calibration_local(valve, TRV) == pytest.approx(calibration_offset)
     # The room above its target changes nothing about a cycle that heats.
     valve.room_temperature = 21.5
-    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(
-        setpoint if action == HVACAction.HEATING else 21.0
-    )
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(setpoint)
 
 
-def test_a_closed_valve_keeps_its_command_while_the_trv_flickers(valve):
-    """A reading that flips by half a degree is not worth a new command."""
+@pytest.mark.parametrize("reading", [16.0, 22.5, 28.5, 34.5])
+def test_a_closed_valve_keeps_the_lowest_setpoint_whatever_the_trv_reads(
+    valve, reading
+):
+    """Beside a hot radiator the setpoint does not climb with the reading."""
     valve.hvac_action = HVACAction.IDLE
     trv = valve.real_trvs[TRV]
     trv.commanded_setpoint = calculate_calibration_setpoint(valve, TRV)
-    assert trv.commanded_setpoint == pytest.approx(21.0)
-    for reading in (22.5, 22.0, 22.5):
-        trv.current_temperature = reading
-        assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(21.0)
+    trv.current_temperature = reading
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(5.0)
+    # Neither a cold room nor a changed target opens it without a cycle.
+    valve.room_temperature = 15.0
+    valve.heat_target_temperature = 24.0
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(5.0)
 
 
-def test_a_closed_valve_is_commanded_again_once_it_could_open(valve):
-    """Too close to the TRV's own reading, the old command no longer closes."""
+def test_a_trv_without_a_known_minimum_is_closed_below_its_reading(valve):
+    """Without a lowest setpoint the valve still closes, a degree short."""
     valve.hvac_action = HVACAction.IDLE
-    trv = valve.real_trvs[TRV]
-    trv.commanded_setpoint = 21.0
-    trv.current_temperature = 21.5
-    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(20.5)
-
-
-def test_a_lower_target_reaches_a_closed_valve(valve):
-    """A plan that lowers the target moves the command that is kept."""
-    valve.hvac_action = HVACAction.IDLE
-    valve.real_trvs[TRV].commanded_setpoint = 21.0
-    valve.heat_target_temperature = 16.0
-    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(18.0)
+    valve.real_trvs[TRV].min_temp = None
+    assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(21.0)
 
 
 def test_a_new_cycle_opens_whatever_the_closed_valve_was_sent(valve):
-    """Keeping a command is for closed valves only."""
-    valve.real_trvs[TRV].commanded_setpoint = 21.0
+    """The lowest setpoint is for closed valves only."""
+    valve.real_trvs[TRV].commanded_setpoint = 5.0
     valve.hvac_action = HVACAction.HEATING
     assert calculate_calibration_setpoint(valve, TRV) == pytest.approx(24.0)
 
@@ -269,3 +262,12 @@ def test_a_closed_valve_keeps_its_offset_too(valve):
     assert calculate_calibration_local(valve, TRV) == pytest.approx(
         trv.last_calibration
     )
+
+
+def test_a_closed_valve_is_sent_a_new_offset_once_it_could_open(valve):
+    """Less than a degree short, the old offset no longer closes."""
+    valve.hvac_action = HVACAction.IDLE
+    trv = valve.real_trvs[TRV]
+    trv.last_calibration = 2.0
+    trv.current_temperature = 21.5
+    assert calculate_calibration_local(valve, TRV) == pytest.approx(2.5)

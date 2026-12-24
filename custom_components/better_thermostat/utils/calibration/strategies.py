@@ -107,6 +107,9 @@ class ChannelAdjustment:
     valve_neutral: float
     # Channel value the TRV was last sent, None when nothing was sent yet.
     in_force: float | None
+    # Channel value that keeps the valve shut whatever the TRV reads, None where
+    # the channel can only shut it relative to that reading.
+    valve_shut: float | None
 
 
 # A mode's adjustment of one calibration channel, as ``ModeTraits`` describes.

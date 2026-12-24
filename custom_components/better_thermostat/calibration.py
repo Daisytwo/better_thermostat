@@ -1352,8 +1352,14 @@ def _heat_dose_adjust(
 
     The offset between room and TRV alone would reopen the valve as soon as
     the room is below the target, which it is while the residual heat is
-    still on its way.
+    still on its way. A setpoint only just below the TRV's reading would
+    leave the valve to the TRV's switching differential, and following that
+    reading upward beside a hot radiator would leave a TRV that stops hearing
+    from BT with a setpoint far above the room. So a closed valve gets the
+    lowest setpoint there is.
     """
+    if self.hvac_action != HVACAction.HEATING and ctx.valve_shut is not None:
+        return ctx.valve_shut, skip_post
     demand = ctx.boost_sign * (value - ctx.valve_neutral)
     if self.hvac_action == HVACAction.HEATING:
         demand = max(demand, _DOSE_OPEN_LEAD_K)
@@ -1612,6 +1618,10 @@ def calculate_calibration_local(self: BetterThermostat, entity_id: str) -> float
                     - _cur_trv_temperature
                 ),
                 in_force=_current_trv_calibration,
+                # An offset at the end of its range moves the TRV's reading by
+                # degrees at once, which its window detection can take for an
+                # opened window.
+                valve_shut=None,
             ),
         )
 
@@ -1781,6 +1791,7 @@ def calculate_calibration_setpoint(
                     boost_neutral=_cur_target_temperature,
                     valve_neutral=_cur_target_temperature,
                     in_force=None,
+                    valve_shut=None,
                 ),
             )
         return None
@@ -1872,6 +1883,7 @@ def calculate_calibration_setpoint(
                 boost_neutral=_cur_trv_temperature,
                 valve_neutral=_cur_trv_temperature,
                 in_force=self.real_trvs[entity_id].commanded_setpoint,
+                valve_shut=self.real_trvs[entity_id].min_temp,
             ),
         )
 
